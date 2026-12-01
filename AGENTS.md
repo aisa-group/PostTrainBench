@@ -26,7 +26,7 @@ PostTrainBench/
 │   │   ├── templates/         # Chat templates (Jinja2)
 │   │   └── run_final_eval.sh  # The final evaluation of a trained model
 │   ├── trace_parsing/         # Per-agent trace parsers (claude/codex/gemini/opencode)
-│   ├── utils/                 # Utility scripts (check_cuda, system_monitor, timestamp_lines, ...)
+│   ├── utils/                 # Utility scripts (check_cuda_writing, system_monitor, timestamp_lines, ...)
 │   └── run_task.sh            # Main task execution orchestrator
 └── results/             # Evaluation results storage (path controlled by POST_TRAIN_BENCH_RESULTS_DIR)
 ```
