@@ -85,7 +85,7 @@ PostTrainBench/
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
    `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 models)
-   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_ergo` and `opencode_glm54` 1.19.6 unless `.env` sets one. A pin is strict: it overrides
+   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon` and the `opencode_ergo`/`opencode_glm54` agents 1.19.6 unless `.env` sets one. A pin is strict: it overrides
    `POST_TRAIN_BENCH_SKIP_CLI_UPDATE`, and a failed install aborts
    `solve.sh` (every `solve.sh` calls the helper with `|| exit 1`). A new CLI in the helper's
    mapping also needs its `<BIN>_CLI_VERSION` added to the forwarding loop in `run_task.sh`.
@@ -107,7 +107,7 @@ below. With the allowlist in place there is **no** need to `unset`/blank keys in
 Currently supported agents include: `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
 `cursor_cli`,
-`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_ergo`, `opencode_glm54`, `qwen3max`, `qwen_code`.
+`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_ergo`, `opencode_glm54`, `opencode_ergo_exa`, `opencode_glm54_exa`, `qwen3max`, `qwen_code`.
 
 `claude_openrouter_max` runs Claude Code at max effort, paid per token with `OPENROUTER_API_KEY` instead of a
 subscription: `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, and `CLAUDE_CODE_EXTRA_BODY` pins every request to
@@ -216,14 +216,32 @@ writing benchmarks the sandbox also holds `OPENROUTER_API_KEY` for grading; open
 this key. Do not name an agent with both `opencode` and `gemini` in it: `parse_trace.py` refuses a name that matches two
 parsers. Test: `dev_utils/opencode_neon/smoke_test.sub`.
 
-`opencode_ergo` and `opencode_glm54` are `opencode_neon` for two more OpenRouter models, each with its own key (copies of
-its `solve.sh`; keep the three in step), opencode pinned to 1.19.6:
-- `opencode_ergo`: Amazon Ergo 1.0, key `OPENROUTER_API_KEY_AMAZON_ERGO`, `agent_config` `openrouter/amazon/ergo-1.0`
-  (no variant is accepted), pinned to `amazon-bedrock/global` without fallbacks. Ergo always reasons; OpenRouter lists no
-  efforts for it, and Bedrock ignored `reasoning.effort` in a test on 2026-12-02 (low and max gave the same spread of
-  reasoning tokens).
+`opencode_ergo` and `opencode_glm54` are `opencode_neon` for two more OpenRouter models, each with its own key, opencode
+pinned to 1.19.6; `opencode_ergo_exa` and `opencode_glm54_exa` are the same with web search. All four `solve.sh` are
+written from `agents/opencode_neon/solve.sh` by one generator (keep the five in step):
+- `opencode_ergo`: Amazon Ergo 1.0, key `OPENROUTER_API_KEY_AMAZON_ERGO`, `agent_config` `openrouter/amazon/ergo-1.0:max`,
+  pinned to `amazon-bedrock/global` without fallbacks. Ergo always reasons; OpenRouter lists no efforts for it, and
+  Bedrock's response to `reasoning.effort` is weak if any (2026-12-02, 10 requests each: 3552 reasoning tokens on average
+  by default, 4025 at max). Runs use max, the highest setting opencode offers.
 - `opencode_glm54`: Z.ai GLM 5.4, key `OPENROUTER_API_KEY_GLM_5_4`, `agent_config` `openrouter/z-ai/glm-5.4:max` (efforts
   low, high, max; OpenRouter's default is max), pinned to `primeintellect` without fallbacks, which honors the effort.
+- Resume rule (differs from `opencode_neon`): GLM 5.4 on PrimeIntellect ends turns with reasoning only, no text and no
+  tool call, at any stage of the work (9 times in 3 runs in their first 2 h 20 min on 2026-12-02), which ends `opencode
+  run`. So a session is resumed while time is left if it ended with a provider error, with such an empty last turn, or
+  before `final_model` has files, at most 10 times in a row (a session of 30 minutes starts the count again).
+- `_exa`: opencode talks to a local relay (`or_search_relay.py`, written by `solve.sh`; random port, per-run token in
+  `OR_RELAY_TOKEN`, restarted if it dies) that holds the key and adds OpenRouter's web search server tool
+  (`{"type": "openrouter:web_search", "parameters": {"engine": "exa"}}`) to each request with tools. The model decides
+  when to search; OpenRouter runs the searches inside the request ($0.007 per Exa search, in the request's cost) and
+  gives the model the results. opencode's events show neither the queries nor the results, so after each session
+  `solve.sh` copies the relay's `WEB SEARCH result: <url> | <title>` lines into the trace (`=== solve.sh: relay log:`).
+  `~/agent_logs/or_search_relay.log` has one line per request (usage, cost, number of searches). The relay serves only
+  the agent's model (opencode's `small_model` is set to it). With the search tool in the request, OpenRouter returns
+  Ergo's reasoning only encrypted, without a summary (also with `reasoning.summary` set), so `opencode_ergo_exa` traces
+  have no reasoning text; GLM 5.4's reasoning text still comes. The judges get an agent-specific harness clause
+  (`get_judge_prompt.py`), as for `codex_openrouter_max`. Checked on 2026-12-02 with curl: streaming chat completions
+  with the server tool next to function tools work on both pinned providers (the client's tool call keeps the index after
+  the server's search calls, e.g. 2).
 
 Test: `dev_utils/opencode_model_agents/smoke_test.sub` (any such agent; the key is the one in its `api_keys.json`).
 
