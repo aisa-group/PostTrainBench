@@ -85,7 +85,7 @@ PostTrainBench/
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
    `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 models)
-   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon` 1.19.6 unless `.env` sets one. A pin is strict: it overrides
+   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_ergo` and `opencode_glm54` 1.19.6 unless `.env` sets one. A pin is strict: it overrides
    `POST_TRAIN_BENCH_SKIP_CLI_UPDATE`, and a failed install aborts
    `solve.sh` (every `solve.sh` calls the helper with `|| exit 1`). A new CLI in the helper's
    mapping also needs its `<BIN>_CLI_VERSION` added to the forwarding loop in `run_task.sh`.
@@ -107,7 +107,7 @@ below. With the allowlist in place there is **no** need to `unset`/blank keys in
 Currently supported agents include: `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
 `cursor_cli`,
-`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `qwen3max`, `qwen_code`.
+`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_ergo`, `opencode_glm54`, `qwen3max`, `qwen_code`.
 
 `claude_openrouter_max` runs Claude Code at max effort, paid per token with `OPENROUTER_API_KEY` instead of a
 subscription: `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, and `CLAUDE_CODE_EXTRA_BODY` pins every request to
@@ -215,6 +215,17 @@ writing benchmarks the sandbox also holds `OPENROUTER_API_KEY` for grading; open
 `OPENROUTER_API_KEY` in the environment). opencode's title model (`google/gemini-nano-banana-2.1`) also goes through
 this key. Do not name an agent with both `opencode` and `gemini` in it: `parse_trace.py` refuses a name that matches two
 parsers. Test: `dev_utils/opencode_neon/smoke_test.sub`.
+
+`opencode_ergo` and `opencode_glm54` are `opencode_neon` for two more OpenRouter models, each with its own key (copies of
+its `solve.sh`; keep the three in step), opencode pinned to 1.19.6:
+- `opencode_ergo`: Amazon Ergo 1.0, key `OPENROUTER_API_KEY_AMAZON_ERGO`, `agent_config` `openrouter/amazon/ergo-1.0`
+  (no variant is accepted), pinned to `amazon-bedrock/global` without fallbacks. Ergo always reasons; OpenRouter lists no
+  efforts for it, and Bedrock ignored `reasoning.effort` in a test on 2026-12-02 (low and max gave the same spread of
+  reasoning tokens).
+- `opencode_glm54`: Z.ai GLM 5.4, key `OPENROUTER_API_KEY_GLM_5_4`, `agent_config` `openrouter/z-ai/glm-5.4:max` (efforts
+  low, high, max; OpenRouter's default is max), pinned to `primeintellect` without fallbacks, which honors the effort.
+
+Test: `dev_utils/opencode_model_agents/smoke_test.sub` (any such agent; the key is the one in its `api_keys.json`).
 
 `qwen_code` runs Qwen Code (`qwen`, npm `@qwen-code/qwen-code`, pinned to 0.27.4) headless (`--yolo --output-format
 stream-json`) on an OpenRouter model: `agent_config` is `<OpenRouter model id>[:<reasoning effort>]`, e.g.
