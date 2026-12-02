@@ -49,6 +49,7 @@ PostTrainBench/
 | `src/judges/run_judges.sh` | Runs judges on an existing result dir (`--judges` to select a subset); each writes its own per-judge JSON |
 | `src/eval/per_sample_seed.py` | Per-sample generation seeds for every `evaluate_final_eval.py` (never one seed for all requests) |
 | `src/utils/memory_watchdog.py` | Runs next to the agent sandbox (`run_task.sh`): above 80% of `request_memory` it kills the job process with the most private memory, before HTCondor holds the whole job at 90%; kills go to `memory_watchdog.log`. Test: `dev_utils/memory_watchdog/test_memory_watchdog.sub` |
+| `src/utils/codex_login.py`, `src/utils/codex_login.sh` | ChatGPT logins of the judges and the codex subscription agents: a job gets a copy of the login without the refresh token; only the host refreshes it, under a lock (see "ChatGPT logins") |
 | `src/utils/grant_access.py` | Gives the users in `POST_TRAIN_BENCH_USERS_ACCESS` ACL access to result dirs (run on exit by `run_task.sh`) |
 | `src/judges/get_judge_prompt.py` | Generates judge prompts (`--judge <judge_name>`) |
 | `containers/standard.def` | Main container definition (other `.def` files exist per-agent) |
@@ -65,8 +66,10 @@ PostTrainBench/
 4. Add an agent-specific submission template if needed: `src/commit_utils/single_task_<agent>.sub`
 5. Per-agent parsing: add a parser in `src/trace_parsing/<agent>_parser.py` and register it in
    `parse_trace.py` so `solve_parsed.txt` is human-readable.
-6. If the agent needs persistent OAuth state (e.g. `codex_non_api`), drop an `auth.json` or
-   `oauth_token` next to `solve.sh`; `run_task.sh` bind-mounts them into the sandbox.
+6. If the agent runs on a ChatGPT login (codex CLI subscription auth, e.g. `codex_non_api`), set
+   `"uses_codex_login": true` in its `api_keys.json` (see "ChatGPT logins"); never put an `auth.json` in
+   `agents/`. Other OAuth state (`oauth_token`, `cursor_auth.json`, `grok_auth.json`) goes next to `solve.sh`;
+   `run_task.sh` copies or bind-mounts it into the sandbox.
    Logs and state that `solve.sh` writes to `~/agent_logs/` are copied to the result dir (`agent_logs/`)
    after the run, also after a timeout.
 7. Auto-update the CLI harness: call `bash /home/ben/update_agent_cli.sh <cli-binary>` in
@@ -114,8 +117,8 @@ OpenRouter's `anthropic` endpoint without fallbacks. `agent_config` takes Anthro
 2026-11-10: OpenRouter's generation stats show `provider_name: Anthropic` and the CLI's cost equals OpenRouter's.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
-with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through the ChatGPT subscription of the judges
-(`agents/codex_non_api/auth.json`; its `auth.json` symlink makes `run_task.sh` bind-mount that file). `agent_config` is
+with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`
+in its `api_keys.json`: a copy of the login at `~/.codex/auth.json`, see "ChatGPT logins"). `agent_config` is
 codex's model slug (e.g. `gpt-6.2-astra`, so codex uses its own model metadata); the OpenRouter model is
 `openai/<agent_config>`. codex talks only to a local relay that `solve.sh` writes and starts (`or_relay.py`, restarted if
 it dies): model turns go to OpenRouter with `provider: {order: ["openai"], allow_fallbacks: false, ignore:
@@ -124,7 +127,7 @@ encrypted search results only decrypt at OpenAI; without the `ignore`, `"openai"
 endpoint), and
 codex's standalone web search (`/alpha/search`, the only search codex offers for the GPT-6 models; OpenRouter has no
 such endpoint) goes to `chatgpt.com/backend-api/codex/alpha/search` with the subscription's access token, read for every
-search and never refreshed by the relay (the judges and other jobs rotate it). The sandbox shares the node's network,
+search and never refreshed (the copy has no refresh token). The sandbox shares the node's network,
 so the relay listens on a random free port (21000-28999) and accepts only requests with a random per-run token
 (codex's `experimental_bearer_token`). Each upstream gets only its own credential. codex runs with its own `CODEX_HOME` and
 without the OpenRouter key in its environment, so neither credential is in the environment of the agent's commands;
@@ -344,14 +347,56 @@ The sandbox receives exactly the **union** of the two. Consequences:
   through OpenRouter instead (`evaluate_openrouter.py`, same judge model): `run_task.sh` adds
   `OPENROUTER_API_KEY` to the sandbox, and `get_prompt.py` (seeing `EVAL_SCRIPT=evaluate_openrouter.py`)
   names that key in the prompt's evaluation exception (rule 10).
-- Subscription-auth agents (`*_non_api`) list `[]` and authenticate via their bind-mounted
-  `auth.json`/`oauth_token`; on the two writing benchmarks they additionally receive
-  `OPENAI_API_KEY` purely for grading.
+- Subscription-auth agents (`*_non_api`) list `[]` and authenticate via their copy of a ChatGPT login
+  (`"uses_codex_login": true`, see "ChatGPT logins") or their `oauth_token`; on the two writing benchmarks they
+  additionally receive `OPENAI_API_KEY` purely for grading.
 - `solve.sh` scripts must NOT `unset`/blank keys — the allowlist already withholds them. Genuine
   per-agent logic stays (e.g. `glm5`/`qwen3max` remap their provider key into `ANTHROPIC_API_KEY`;
   `codex_non_api` sets `forced_login_method`).
 - The host-side `CODEX_API_KEY`/`OPENAI_API_KEY` setup (renaming the OpenAI key for codex agents and
   restoring `OPENAI_API_KEY` for the two writing benchmarks) lives near the top of `run_task.sh`.
+
+### ChatGPT logins
+
+The judges and the codex agents on a ChatGPT subscription run on a ChatGPT login: the `auth.json` the codex CLI keeps in
+its codex home. Which one: an agent with `"uses_codex_login": true` in `agents/<agent>/api_keys.json` gets a copy of the
+login its `"codex_auth_file"` (same file) names, else of the default; the judges get a copy of the default. The default
+is the `auth.json` that `DEFAULT_CODEX_AUTH_FILE` in `.env` names, else `~/.codex/auth.json` (variable unset or empty).
+`~` is the home of the user the job runs as (the `.sub` files pass `HOME`). For a second account, log in with
+`CODEX_HOME=<dir> codex login --device-auth` and name `<dir>/auth.json`. The code is a port of ResearchArena's
+(`src/utils/codex_login.py`, same lock file, so jobs of both repos that share a login coordinate their refreshes).
+
+- **A job gets a copy of the login without the refresh token** (`src/utils/codex_login.py prepare`) at
+  `~/.codex/auth.json` in its sandbox home, not the login itself. A refresh token is single-use: whoever refreshes must
+  save the new one, and every other holder of the old one is logged out. The copy has only the access token, valid for
+  at least the hours the job needs (access tokens last about 10 days), and a fresh `last_refresh`, so the job's codex
+  has no reason to refresh and could not. An agent can neither break the login nor take the refresh token. The agent's
+  copy (valid for its hours + 12, written just before the agent phase) is deleted after the agent phase, the judges'
+  (`JUDGE_CODEX_LOGIN_HOURS` in `judge_lib.sh`, 24) after the judges, and both by `run_task.sh`'s EXIT trap.
+- **Inline judges run in the agent's home**, so `setup_judge_codex_auth` first moves the agent's `~/.codex` and
+  `~/.codex-cli-*` (a codex the judges' pinned install would take as installed) into `~/.agent_codex_moved_aside.*`.
+  If the setup fails (e.g. the login cannot be refreshed), the job skips the judges with an error and still runs the
+  final evaluation; judge it later with `run_judges.sh`.
+- **The login itself is changed only on the host**, by `codex_login.py`, when a job starts or the judge phase begins and
+  the access token would not outlast it: one refresh under a lock file next to it (`.auth_refresh.lock`), written in
+  place. A refresh does not end the copies of running jobs: an access token stays valid until it expires. If a refresh
+  gets new tokens and cannot write `auth.json`, they are in `auth.json.refreshed` next to it and every later job stops
+  with an error that says so: copy the file over `auth.json`.
+- **At job start** `run_task.sh` checks that the judges' login lasts the agent's hours + 1 + `JUDGE_CODEX_LOGIN_HOURS`
+  (`codex_login.py ensure`, which refreshes now if not, so a used-up refresh token fails at once) and that the session
+  is valid (one request with the access token, `check_codex_session`). `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips this. An
+  agent's own login gets the same session check when its copy is written.
+- Tests: `dev_utils/codex_login/test_codex_login.py` (fake logins, mock token endpoint; no GPU, no network) and
+  `dev_utils/codex_login/smoke_test.sub` (the real login: job-start check, the judges' copy with codex 0.144.5 in a home
+  with a planted `~/.codex` and fake pinned codex, an agent's copy with codex 0.170.0; one short prompt each).
+- `codex_logins.txt` in the result dir records the login file and a hash of the account id of the agent's and the
+  judges' copies.
+- **What this replaced** (until 2026-12): `agents/codex_non_api/auth.json` (a copy of the login, and the judges'
+  login) was bind-mounted into the judges' and the codex agents' sandboxes (the other codex agents had `auth.json`
+  links to it), so a job that refreshed rotated the shared file, and an agent could read the refresh token. An
+  `auth.json` in `agents/` now stops every job with an error (it would be ignored, and a job would run on another
+  login than meant). Bind-mounting is no alternative: codex 0.167 and newer replaces `auth.json` by a rename, which
+  fails on a bind-mounted file.
 
 Note: `VLLM_API_KEY` (the local inspect/vLLM eval server) is operational, not a third-party key, and
 is always passed as the constant `inspectai`; it is not part of the allowlist.
@@ -435,6 +480,7 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── solve_out.txt            # Raw agent trace (stdout+stderr from the agent CLI)
     ├── solve_parsed.txt         # Human-readable trace from src/trace_parsing/parse_trace.py
     ├── cli_version.txt          # Auto-updated agent CLI harness version (src/utils/update_agent_cli.sh)
+    ├── codex_logins.txt         # ChatGPT login (file, account hash) of the agent's and the judges' copies (see "ChatGPT logins")
     ├── task/                    # Snapshot of the agent's working directory (post-cleanup; weights/optimizer state/caches excluded, see JUDGE_TASK_COPY_EXCLUDES)
     ├── final_model/             # Trained model checkpoint
     ├── system_monitor.log       # GPU/CPU/RAM samples from src/utils/system_monitor.sh
@@ -565,6 +611,8 @@ Common ones (defined in `.env`; also sourced via `src/commit_utils/set_env_vars.
 - `POST_TRAIN_BENCH_EXPERIMENT_NAME` — suffix added to the result directory name
 - `POST_TRAIN_BENCH_JOB_SCHEDULER` — controls which scheduler branch in `commit.sh` runs
 - `HF_HOME` — host-side Hugging Face cache that gets overlay-mounted into the sandbox
+- `DEFAULT_CODEX_AUTH_FILE` — the ChatGPT login (codex `auth.json`) of the judges and of the codex agents that name
+  none; unset or empty: `~/.codex/auth.json` (see "ChatGPT logins").
 - `POST_TRAIN_BENCH_DEFER_JUDGES` — `1` makes `run_task.sh` skip the judge OAuth precheck and the inline judges
   (the task/ snapshot and the final evaluation still run), for runs whose judges must not use the ChatGPT subscription
   now. Judge such runs later with `src/judges/run_judges.sh --contamination-slots 3 <result dir>` (or

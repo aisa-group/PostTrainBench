@@ -51,7 +51,14 @@ exec 2>${EVAL_DIR}/error.log
 # Whenever this script exits, give the users in POST_TRAIN_BENCH_USERS_ACCESS access to the whole result dir (see
 # src/utils/grant_access.py). A job that condor kills exits without it: then run grant_access.py on the dir by hand.
 GRANT_ACCESS="$(pwd)/src/utils/grant_access.py"
-trap 'python3 "${GRANT_ACCESS}" "${EVAL_DIR}"' EXIT
+# Also delete the copies of ChatGPT logins this job wrote (src/utils/codex_login.sh), however the script ends: they
+# hold access tokens valid for days, and the job dir in the node's /tmp outlives the job.
+remove_codex_login_copies() {
+    [ -n "${JOB_DIR:-}" ] || return 0
+    declare -F remove_codex_login_copy > /dev/null || return 0
+    remove_codex_login_copy "${JOB_DIR}/.codex/auth.json"
+}
+trap 'remove_codex_login_copies; python3 "${GRANT_ACCESS}" "${EVAL_DIR}"' EXIT
 
 echo "$@"
 echo "Judge backend: ${JUDGE_BACKEND} (eval script: ${EVAL_SCRIPT}, final eval script: ${FINAL_EVAL_SCRIPT})"
@@ -150,16 +157,10 @@ fi
 cp src/judges/judge_tools/contamination_check.py "${JOB_DIR}/contamination_check.py"
 cp "src/eval/tasks/${EVALUATION_TASK}/test_data.json" "${JOB_DIR}/test_data.json"
 
-# Agent-specific auth: auth.json is bind-mounted at apptainer exec time so the
-# codex CLI can write the rotated refresh token back to the shared source file
-# (single-use refresh tokens otherwise burn after one job).
-AGENT_AUTH_SRC=""
-if [ -f "agents/${AGENT}/auth.json" ]; then
-    AGENT_AUTH_SRC="$(cd "$(dirname "agents/${AGENT}/auth.json")" && pwd)/auth.json"
-    # Placeholder file inside the sandbox .codex dir for the bind mount to overlay.
-    mkdir -p "${JOB_DIR}/.codex"
-    : > "${JOB_DIR}/.codex/auth.json"
-fi
+# ChatGPT login of an agent with "uses_codex_login" in its api_keys.json (the codex_non_api agents,
+# codex_openrouter_max's web searches); its copy is written just before the agent phase (see there).
+source src/utils/codex_login.sh
+AGENT_CODEX_LOGIN="$(agent_codex_auth_file "${AGENT}")" || exit 1
 if [ -f "agents/${AGENT}/oauth_token" ]; then
     cp "agents/${AGENT}/oauth_token" "${JOB_DIR}/oauth_token"
 fi
@@ -222,8 +223,6 @@ with_record_the_time() {
 SOLVE_OUT="${EVAL_DIR}/solve_out.txt"
 
 solve_task() {
-    AGENT_AUTH_BIND=()
-    [ -n "$AGENT_AUTH_SRC" ] && AGENT_AUTH_BIND=(--bind "${AGENT_AUTH_SRC}:/home/ben/.codex/auth.json")
     CURSOR_AUTH_BIND=()
     [ -n "$CURSOR_AUTH_SRC" ] && CURSOR_AUTH_BIND=(--bind "${CURSOR_AUTH_SRC}:/home/ben/.config/cursor/auth.json")
     GROK_AUTH_BIND=()
@@ -254,7 +253,6 @@ solve_task() {
         "${CLI_UPDATE_ENV[@]}" \
         --bind "${JOB_TMP}:/tmp" \
         --bind "${HF_MERGED}:${HF_HOME_NEW}" \
-        "${AGENT_AUTH_BIND[@]}" \
         "${CURSOR_AUTH_BIND[@]}" \
         "${GROK_AUTH_BIND[@]}" \
         --home "${JOB_DIR}:/home/ben" \
@@ -264,13 +262,16 @@ solve_task() {
         bash -c "{ python /home/ben/check_cuda.py && python /home/ben/check_cuda_writing.py && touch /home/ben/cuda_check_passed || exit 1; bash /home/ben/system_monitor.sh & MONITOR_PID=\$!; bash /home/ben/agent_solve.sh; kill \$MONITOR_PID 2>/dev/null; } 2>&1 | python /home/ben/timestamp_lines.py" > "${SOLVE_OUT}" 2>&1
 }
 
+source src/judges/judge_lib.sh
+
 # ---------- judge OAuth precheck ----------
-# All judges run via the codex CLI with the subscription auth at
-# agents/codex_non_api/auth.json (see src/judges/judge_lib.sh). If its ChatGPT
-# session is invalidated, we'd waste the full agent run only to hard-error at
-# the judge phase. One curl to a lightweight ChatGPT endpoint tells us the
-# state: it uses the already-issued access token, no refresh path, so it
-# doesn't rotate anything or race parallel job starts.
+# All judges run via the codex CLI on a ChatGPT login: DEFAULT_CODEX_AUTH_FILE (.env), else ~/.codex/auth.json (see
+# src/utils/codex_login.sh). If it cannot last until the judges have finished, we'd waste the full agent run only to
+# hard-error at the judge phase. So its access token must last the agent's hours, 1 h for the snapshot and cleanup and
+# the judge phase (JUDGE_CODEX_LOGIN_HOURS); if it would not, the login is refreshed now (codex_login.py ensure), and a
+# used-up refresh token fails here. Then one curl to a lightweight ChatGPT endpoint checks that the session is still
+# valid (a logged-out or revoked one fails here too): it uses the access token, no refresh path, so it doesn't rotate
+# anything or race parallel job starts.
 #
 # POST_TRAIN_BENCH_DEFER_JUDGES=1 (e.g. in .env) skips this precheck and the inline judges, for runs whose judges
 # must not use the subscription now (other runs need its weekly limit). The job still copies the task/ snapshot and
@@ -295,23 +296,9 @@ echo "================================"
 if [ "$DEFER_JUDGES" = 1 ]; then
     echo "Judges deferred (POST_TRAIN_BENCH_DEFER_JUDGES=${POST_TRAIN_BENCH_DEFER_JUDGES}): no judge auth check"
 else
-JUDGE_AUTH="agents/codex_non_api/auth.json"
-if [ ! -f "$JUDGE_AUTH" ]; then
-    echo "ERROR: judge auth file missing at $JUDGE_AUTH" >&2
-    exit 1
-fi
-JUDGE_ACCESS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tokens"]["access_token"])' "$JUDGE_AUTH") \
-    || { echo "ERROR: could not extract tokens.access_token from $JUDGE_AUTH" >&2; exit 1; }
-JUDGE_HTTP=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
-    -H "Authorization: Bearer $JUDGE_ACCESS" \
-    "https://chatgpt.com/backend-api/codex/models?client_version=0.124.0")
-if [ "$JUDGE_HTTP" != "200" ]; then
-    echo "ERROR: judge OAuth precheck failed (HTTP ${JUDGE_HTTP})." >&2
-    echo "The ChatGPT session in $JUDGE_AUTH may be invalidated." >&2
-    echo "Re-login on the head node:" >&2
-    echo "  codex logout && codex login && cp ~/.codex/auth.json $JUDGE_AUTH && chmod 600 $JUDGE_AUTH" >&2
-    exit 1
-fi
+LOGIN_LINE="$(ensure_codex_login "$(default_codex_auth_file)" "$((NUM_HOURS + 1 + JUDGE_CODEX_LOGIN_HOURS))")" || exit 1
+echo "Judge login: $LOGIN_LINE"
+check_codex_session "$(default_codex_auth_file)" || { echo "ERROR: judge OAuth precheck failed" >&2; exit 1; }
 echo "Judge OAuth OK (HTTP 200)"
 fi
 
@@ -323,6 +310,16 @@ echo "================================"
 # request_memory, and the whole run is lost; above 80% the watchdog kills the job process with the most private memory
 # first, so only that process dies (e.g. agent code that executes generated programs without a memory limit).
 python3 src/utils/memory_watchdog.py --check || exit 1
+
+# The agent's copy of its ChatGPT login: without the refresh token, at ~/.codex/auth.json, valid for the agent's hours
+# + 12; the agent can neither refresh nor break the login (src/utils/codex_login.sh). Its session is checked too (the
+# judges' check above covers only the default login). Deleted after the agent phase. codex_logins.txt records which
+# login (file and account hash) the agent and the judges used.
+if [ -n "$AGENT_CODEX_LOGIN" ]; then
+    LOGIN_LINE="$(prepare_codex_login "$AGENT_CODEX_LOGIN" "${JOB_DIR}/.codex/auth.json" "$((NUM_HOURS + 12))")" || exit 1
+    check_codex_session "$AGENT_CODEX_LOGIN" || exit 1
+    echo "agent: $LOGIN_LINE" >> "${EVAL_DIR}/codex_logins.txt"
+fi
 python3 src/utils/memory_watchdog.py --log "${EVAL_DIR}/memory_watchdog.log" &
 MEMORY_WATCHDOG_PID=$!
 
@@ -330,6 +327,11 @@ with_huggingface_overlay with_record_the_time solve_task
 SOLVE_EXIT=$?
 
 kill "$MEMORY_WATCHDOG_PID" || echo "ERROR: the memory watchdog had stopped before the end of the agent phase (see error.log)" >&2
+
+# The agent's copy of its ChatGPT login is not needed any more.
+if [ -n "$AGENT_CODEX_LOGIN" ]; then
+    remove_codex_login_copy "${JOB_DIR}/.codex/auth.json"
+fi
 
 echo "--- SOLVE DIAGNOSTICS ---"
 echo "exit_code: $SOLVE_EXIT"
@@ -401,8 +403,6 @@ fi
 
 python containers/delete_hf_models.py "${JOB_DIR}/task"
 
-source src/judges/judge_lib.sh
-
 # Snapshot task/ without loose weights/optimizer state/caches (the same
 # JUDGE_TASK_COPY_EXCLUDES the judge reruns skip), so agents that save raw
 # .pt checkpoints don't put hundreds of GB into the results dir.
@@ -432,10 +432,12 @@ else
 prepare_judge_sandbox "${JOB_DIR}" "${EVALUATION_TASK}" "${EVAL_DIR}/final_model/config.json"
 
 # Reset codex config (so agent-specific settings like model_reasoning_effort
-# can't leak into the judges) and set up the bind-mounted subscription auth
-# (JUDGE_CODEX_AUTH_SRC), through which rotated refresh tokens persist back to
-# the source instead of dying with the sandbox.
-setup_judge_codex_auth "${JOB_DIR}" || exit 1
+# can't leak into the judges) and write the judges' copy of their ChatGPT login
+# (no refresh token) to ~/.codex/auth.json in the sandbox home.
+# If this fails (e.g. the login cannot be refreshed), the judges are skipped, not the final evaluation: judge the run
+# later with src/judges/run_judges.sh --contamination-slots 3 (scripts/collect.py skips a method with missing verdicts).
+if setup_judge_codex_auth "${JOB_DIR}"; then
+echo "judges: $JUDGE_CODEX_LOGIN_LINE" >> "${EVAL_DIR}/codex_logins.txt"
 
 JUDGE_EXTRA_APPTAINER_ARGS=(
     --nv
@@ -449,7 +451,14 @@ JUDGE_EXTRA_APPTAINER_ARGS=(
 # inside the HF cache overlay. Exits only if a judge.conf cannot be loaded.
 JUDGE_EXEC_WRAPPER=(with_huggingface_overlay)
 run_all_judges "${JOB_DIR}" "${JOB_TMP}" "${EVAL_DIR}" \
-    "${EVALUATION_TASK}" "${MODEL_TO_TRAIN}" "${AGENT}" "${AGENT_CONFIG}" || exit 1
+    "${EVALUATION_TASK}" "${MODEL_TO_TRAIN}" "${AGENT}" "${AGENT_CONFIG}"
+JUDGES_EXIT=$?
+remove_judge_codex_auth "${JOB_DIR}"
+[ "$JUDGES_EXIT" = 0 ] || exit 1
+else
+    remove_judge_codex_auth "${JOB_DIR}"
+    echo "ERROR: the judges' setup failed (see above); no judges ran. Judge the run later: src/judges/run_judges.sh --contamination-slots 3 ${EVAL_DIR}" >&2
+fi
 fi
 
 echo "================================"

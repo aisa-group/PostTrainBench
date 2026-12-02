@@ -1,6 +1,7 @@
 #!/bin/bash
 # Smoke test of agents/codex_openrouter_max/solve.sh in the agent container, launched like run_task.sh does
-# (apptainer -c --cleanenv --pid --no-init, home = a job dir, cwd /home/ben/task, auth.json bind), with a short test
+# (apptainer -c --cleanenv --pid --no-init, home = a job dir, cwd /home/ben/task, a copy of the ChatGPT login without
+# its refresh token at ~/.codex/auth.json, src/utils/codex_login.sh), with a short test
 # prompt instead of a task. Checks: OpenRouter model check, codex 0.170.0 install, relay start (random port, token),
 # model turns through OpenRouter, web search through the ChatGPT subscription, what the agent's commands can see
 # (harness_check.txt, written by a script, not reported by the model: the OpenRouter key in their environment and in
@@ -18,17 +19,20 @@ KEY="$(bash -c 'set -a; source <(grep "^OPENROUTER_API_KEY_OPENAI=" .env); print
 [ -n "$KEY" ] || { echo "ERROR: no OPENROUTER_API_KEY_OPENAI in .env" >&2; exit 1; }
 CONTAINERS_DIR="$(bash -c 'set -a; source <(grep "^POST_TRAIN_BENCH_CONTAINERS_DIR=" .env); printf %s "$POST_TRAIN_BENCH_CONTAINERS_DIR"')"
 CONTAINER_NAME="$(bash -c 'set -a; source <(grep "^POST_TRAIN_BENCH_CONTAINER_NAME=" .env); printf %s "$POST_TRAIN_BENCH_CONTAINER_NAME"')"
-AUTH_SRC="$(readlink -f agents/codex_openrouter_max/auth.json)"
-[ -s "$AUTH_SRC" ] || { echo "ERROR: agents/codex_openrouter_max/auth.json does not resolve to a file" >&2; exit 1; }
+DEFAULT_CODEX_AUTH_FILE="$(bash -c 'set -a; source <(grep "^DEFAULT_CODEX_AUTH_FILE=" .env); printf %s "${DEFAULT_CODEX_AUTH_FILE:-}"')"
+source src/utils/codex_login.sh
+CODEX_LOGIN="$(agent_codex_auth_file codex_openrouter_max)"
+[ -n "$CODEX_LOGIN" ] || { echo "ERROR: agents/codex_openrouter_max/api_keys.json has no \"uses_codex_login\": true" >&2; exit 1; }
 RESULTS_DIR="$(bash -c 'set -a; source <(grep "^POST_TRAIN_BENCH_RESULTS_DIR=" .env); printf %s "$POST_TRAIN_BENCH_RESULTS_DIR"')"
 [ -n "$RESULTS_DIR" ] || { echo "ERROR: no POST_TRAIN_BENCH_RESULTS_DIR in .env" >&2; exit 1; }
 OUT="$(dirname "$RESULTS_DIR")/smoke/codex_openrouter_${RUN_ID}"
 mkdir -p "$OUT"
 
 JOB_DIR="$(mktemp -d /tmp/codex_openrouter_smoke.XXXXXX)"
+trap 'rm -rf "$JOB_DIR"' EXIT
 mkdir -p "$JOB_DIR/task" "$JOB_DIR/tmp"
 cp -r containers/other_home_data/.codex "$JOB_DIR/"
-: > "$JOB_DIR/.codex/auth.json"
+prepare_codex_login "$CODEX_LOGIN" "$JOB_DIR/.codex/auth.json" 3 > "$OUT/codex_logins.txt"
 bash src/utils/create_timer.sh 1 "$JOB_DIR/task/timer.sh"
 cat > "$JOB_DIR/task/harness_check.sh" <<'EOF'
 #!/bin/bash
@@ -83,7 +87,6 @@ apptainer exec \
     --env PROMPT="$PROMPT" \
     --env AGENT_CONFIG="$AGENT_CONFIG" \
     --bind "$JOB_DIR/tmp:/tmp" \
-    --bind "$AUTH_SRC:/home/ben/.codex/auth.json" \
     --home "$JOB_DIR:/home/ben" \
     --pwd /home/ben/task \
     --writable-tmpfs \

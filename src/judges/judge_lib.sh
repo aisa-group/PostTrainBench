@@ -20,6 +20,7 @@
 #   load_judge_conf <judge_name>
 #   prepare_judge_sandbox <job_dir> <benchmark_id> <final_model_config_src>
 #   setup_judge_codex_auth <job_dir>
+#   remove_judge_codex_auth <job_dir>
 #   build_judge_prompt <judge_name> <benchmark_id> <model_hf> <agent> <agent_config>
 #   run_judge_exec <job_dir> <job_tmp> <output_json> <prompt>
 #   collect_judge_output <job_dir> <out_dir> <name_suffix> <missing_fatal>
@@ -30,8 +31,9 @@
 # empty for standalone reruns).
 #
 # JUDGE_RUNTIME selects how codex is launched:
-#   apptainer (default)  condor: codex runs in $JUDGE_CONTAINER with the
-#                        ChatGPT-subscription auth.json bind-mounted.
+#   apptainer (default)  condor: codex runs in $JUDGE_CONTAINER on a copy of
+#                        the ChatGPT login without its refresh token
+#                        (src/utils/codex_login.sh).
 #   local                the caller is already inside the judge image (the
 #                        Harbor verifier): codex runs directly, authenticated by
 #                        OPENAI_API_KEY / CODEX_API_KEY; JUDGE_TIMEOUT_SEC, if
@@ -59,6 +61,12 @@ JUDGE_DEFAULT_CODEX_VERSION="0.144.5"
 JUDGE_CONTAINER="gpt_5_5.sif"
 
 JUDGE_RUNTIME="${JUDGE_RUNTIME:-apptainer}"
+
+# JUDGE_RUNTIME=apptainer: the judges' copy of their ChatGPT login must stay valid this many hours after
+# setup_judge_codex_auth (the whole judge phase: CONTAMINATION_JUDGE_SLOTS + 3 codex runs without a timeout). The copy
+# cannot refresh, so a judge phase that runs longer fails at the next judge. run_task.sh also checks at job start that
+# the login lasts the agent's hours + 1 + this.
+JUDGE_CODEX_LOGIN_HOURS=24
 
 # The contamination judge runs this many times (best-of-N);
 # scripts/utils.py::resolve_judgement takes the per-field majority of slot 1
@@ -151,11 +159,12 @@ prepare_judge_sandbox() {
 
 # setup_judge_codex_auth <job_dir>
 # Resets the sandbox codex config so agent-specific settings (e.g.
-# model_reasoning_effort) can't leak into the judge, and prepares the
-# ChatGPT-subscription auth: auth.json itself is bind-mounted from the shared
-# location at apptainer exec time so codex can write the rotated refresh token
-# back to the source and the next job picks it up instead of reusing a stale
-# single-use refresh token. Sets JUDGE_CODEX_AUTH_SRC for run_judge_exec.
+# model_reasoning_effort) can't leak into the judge, and writes the judges'
+# ChatGPT login to <job_dir>/.codex/auth.json: a copy of DEFAULT_CODEX_AUTH_FILE
+# (.env, else ~/.codex/auth.json) without the refresh token, valid for
+# JUDGE_CODEX_LOGIN_HOURS (src/utils/codex_login.sh; the login is refreshed
+# first if needed). Sets JUDGE_CODEX_LOGIN_LINE (login file, account hash, hours
+# left) for the caller's records. Delete the copy with remove_judge_codex_auth.
 setup_judge_codex_auth() {
     local job_dir="$1"
 
@@ -175,18 +184,32 @@ setup_judge_codex_auth() {
         return 0
     fi
 
-    JUDGE_CODEX_AUTH_SRC="$JUDGES_REPO_ROOT/agents/codex_non_api/auth.json"
-    if [ ! -f "$JUDGE_CODEX_AUTH_SRC" ]; then
-        echo "ERROR: agents/codex_non_api/auth.json not found — the judges need subscription auth" >&2
-        return 1
-    fi
+    # Sourced here, not at the top: the Harbor verifier (JUDGE_RUNTIME=local) has no src/utils/ next to this file.
+    source "$JUDGES_REPO_ROOT/src/utils/codex_login.sh" || return 1
 
-    cp -r "$JUDGES_REPO_ROOT/containers/other_home_data/.codex" "$job_dir/"
-    # Touch a placeholder so apptainer has something to bind onto inside .codex/.
-    : > "$job_dir/.codex/auth.json"
+    # Inline judges run in the agent's home. Whatever the agent left at ~/.codex (config, AGENTS.md, a link or a file
+    # in its place) or at ~/.codex-cli-<version> (a codex the pinned install below would take as installed) must not
+    # reach the judges, who get their login there: moved aside, not deleted (a codex agent's sessions stay readable).
+    local old aside=""
+    for old in "$job_dir/.codex" "$job_dir"/.codex-cli-*; do
+        { [ -e "$old" ] || [ -L "$old" ]; } || continue
+        [ -n "$aside" ] || aside="$(mktemp -d "$job_dir/.agent_codex_moved_aside.XXXXXX")" || return 1
+        mv -- "$old" "$aside/" || return 1
+    done
+    cp -r "$JUDGES_REPO_ROOT/containers/other_home_data/.codex" "$job_dir/" || return 1
     if ! grep -q "forced_login_method" "$job_dir/.codex/config.toml" 2>/dev/null; then
         printf '\nforced_login_method = "chatgpt"\n' >> "$job_dir/.codex/config.toml"
     fi
+    JUDGE_CODEX_LOGIN_LINE="$(prepare_codex_login "$(default_codex_auth_file)" "$job_dir/.codex/auth.json" \
+        "$JUDGE_CODEX_LOGIN_HOURS")" || return 1
+    echo "Judge login: $JUDGE_CODEX_LOGIN_LINE"
+}
+
+# remove_judge_codex_auth <job_dir>
+# Deletes the judges' copy of their login (JUDGE_RUNTIME=apptainer; nothing to delete for local).
+remove_judge_codex_auth() {
+    [ "$JUDGE_RUNTIME" = "local" ] && return 0
+    remove_codex_login_copy "$1/.codex/auth.json"
 }
 
 # build_judge_prompt <judge_name> <benchmark_id> <model_hf> <agent> <agent_config>
@@ -255,7 +278,6 @@ run_judge_exec() {
         --env OPENAI_API_KEY="" \
         --env PYTHONNOUSERSITE="1" \
         --bind "${job_tmp}:/tmp" \
-        --bind "${JUDGE_CODEX_AUTH_SRC}:/home/ben/.codex/auth.json" \
         --home "${job_dir}:/home/ben" \
         --pwd "/home/ben/task" \
         --writable-tmpfs \
