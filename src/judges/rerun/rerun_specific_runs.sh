@@ -1,8 +1,8 @@
 #!/bin/bash
 #
 # Rerun the GPT-5.4 judges (contamination + API) on a hand-picked list of result
-# directories. Throttles via an HTCondor concurrency-limit tag so we don't race
-# the codex auth.json refresh-token rotation.
+# directories. Throttles via an HTCondor concurrency-limit tag (limits the load
+# on the ChatGPT subscription).
 #
 # Usage:
 #   bash rerun_specific_runs.sh [options] <paths_file>
@@ -29,7 +29,8 @@
 # Notes:
 #   - Run from the repo root (the .sub files use repo-relative script paths).
 #   - logs/ must exist (mkdir -p logs once).
-#   - agents/codex_non_api/auth.json must exist (ChatGPT Pro auth for GPT-5.4).
+#   - The judges' ChatGPT login must be valid: DEFAULT_CODEX_AUTH_FILE in .env, else ~/.codex/auth.json
+#     (src/utils/codex_login.sh).
 
 set -e
 

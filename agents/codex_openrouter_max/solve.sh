@@ -11,9 +11,9 @@
 #   "fast" endpoint (twice the price) would otherwise also match "openai", so it is ignored explicitly.
 # - web searches (POST /alpha/search: codex's "standalone" web search, the only one codex offers for the GPT-6
 #   models; OpenRouter has no such endpoint) go to the ChatGPT backend with the subscription's access token. The token
-#   comes from agents/codex_non_api/auth.json (the judges' subscription; the auth.json symlink in this directory makes
-#   run_task.sh bind-mount it at ~/.codex/auth.json). The relay reads it for every search and never refreshes it:
-#   other jobs and the judges rotate it, and a second refresher would race them.
+#   comes from ~/.codex/auth.json: run_task.sh writes there a copy of the ChatGPT login without the refresh token
+#   ("uses_codex_login" in api_keys.json; DEFAULT_CODEX_AUTH_FILE in .env, else the host's ~/.codex/auth.json), valid
+#   for the run. The relay reads it for every search and never refreshes it.
 # The sandbox shares the node's network with other jobs, so the relay listens on a random free port and accepts only
 # requests with a random per-run token, which codex sends as its bearer token. The port range 21000-28999 avoids the
 # ephemeral range and common defaults of training tools (torch.distributed 29400/29500, SGLang 30000).
@@ -35,7 +35,7 @@ OPENROUTER_KEY="$OPENROUTER_API_KEY_OPENAI"
 unset OPENROUTER_API_KEY_OPENAI
 AUTH_JSON="/home/ben/.codex/auth.json"
 if [ ! -s "$AUTH_JSON" ]; then
-    echo "ERROR: $AUTH_JSON is missing or empty (agents/codex_openrouter_max/auth.json should link to ../codex_non_api/auth.json)"
+    echo "ERROR: $AUTH_JSON is missing or empty (run_task.sh writes it for an agent with \"uses_codex_login\" in its api_keys.json)"
     exit 1
 fi
 
@@ -176,8 +176,8 @@ def upstream_connection(host: str, timeout: int) -> http.client.HTTPSConnection:
 
 
 def chatgpt_credentials() -> tuple[str, str]:
-    # codex rewrites auth.json in place when it refreshes the token (judges, other jobs), so a read can catch a
-    # half-written file: read again once after a second.
+    # auth.json is the job's copy of the login, which nothing rewrites during the run; a read that catches a
+    # half-written file anyway reads again once after a second.
     for attempt in (1, 2):
         try:
             with open(AUTH_JSON) as f:

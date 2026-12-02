@@ -1,3 +1,4 @@
 {
-  "allowed_api_keys": []
+  "allowed_api_keys": [],
+  "uses_codex_login": true
 }
