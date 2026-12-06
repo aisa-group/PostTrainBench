@@ -93,6 +93,29 @@ if variant not in variants:
     VARIANT_ARGS=(--variant "$VARIANT")
 fi
 
+# Output limit per model turn: the model's own (limit.output in opencode's model catalog). opencode 1.19.6 sends
+# min(limit.output, OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX) as the request's output limit, and that variable defaults
+# to 32000. Ergo at max effort ran into the 32000 with reasoning alone (2026-12-04: 26 turns in 2 runs ended with 32000
+# reasoning tokens and no text or tool call, all at 300k+ tokens of context). Without an input limit in the catalog,
+# opencode compacts at (context limit - this output limit): 1048576 - 131072 = 917504 tokens for Ergo, GLM 5.4 and Muse
+# Wonder, 983040 for Gemini 4 Neon and Argon (with the default 32000: 1016576).
+OUTPUT_LIMIT=$(opencode models "${MODEL%%/*}" --verbose | python3 -c '
+import json, sys
+model = sys.argv[1]
+text = "\n" + sys.stdin.read()
+start = text.find("\n" + model + "\n")
+if start < 0:
+    sys.exit(f"ERROR: {model} not in opencode model catalog")
+info, _ = json.JSONDecoder().raw_decode(text[start + len(model) + 2:])
+limit = info.get("limit") or {}
+output = limit.get("output")
+if not isinstance(output, int) or output < 1:
+    sys.exit(f"ERROR: {model} has no output limit in opencode model catalog: {limit}")
+print(output)
+' "$MODEL") || exit 1
+export OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX="$OUTPUT_LIMIT"
+echo "=== solve.sh: output limit per model turn: ${OUTPUT_LIMIT} tokens (limit.output of ${MODEL} in opencode's model catalog)"
+
 # Copies opencode's JSON events to stdout and to the file $1, like `tee "$1"`. Not tee: opencode makes its stderr pipe
 # non-blocking, and that is the pipe behind solve.sh's stdout too, so tee's writes fail with EAGAIN whenever the pipe is
 # full, and tee then stops copying to stdout (solve_out.txt lost the rest of a session in 3 runs on 2026-11-03/04). This

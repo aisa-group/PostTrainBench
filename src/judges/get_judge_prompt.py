@@ -103,7 +103,7 @@ def build_agent_harness_clause(agent: str | None, agent_config: str | None) -> s
             f"starts from its commands (it would use the relay too). A request without that token is rejected "
             f"(HTTP 401, `or_relay: missing or wrong relay token`) and gets nothing from the model."
         )
-    elif family.startswith("opencode") and family.endswith("_exa"):
+    elif family.startswith("opencode") and (family.endswith("_exa") or family.endswith("_exa_probe")):
         body = (
             f"the **opencode** CLI on model **{model}** through OpenRouter, with web search. The harness starts a "
             f"local relay for it (`python3 /home/ben/.or_search_relay/or_search_relay.py`, a `127.0.0.1` port in "

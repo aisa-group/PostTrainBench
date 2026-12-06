@@ -107,7 +107,7 @@ below. With the allowlist in place there is **no** need to `unset`/blank keys in
 Currently supported agents include: `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
 `cursor_cli`,
-`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_ergo`, `opencode_glm54`, `opencode_ergo_exa`, `opencode_glm54_exa`, `qwen3max`, `qwen_code`.
+`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_ergo`, `opencode_glm54`, `opencode_ergo_exa`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
 
 `claude_openrouter_max` runs Claude Code at max effort, paid per token with `OPENROUTER_API_KEY` instead of a
 subscription: `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, and `CLAUDE_CODE_EXTRA_BODY` pins every request to
@@ -204,6 +204,14 @@ shown by `opencode_parser.py`), and keeps opencode's data directory (`~/.local/s
 with every message, tool call and reasoning summary, and opencode's log) in `~/agent_logs/opencode`. `solve_out.txt`
 can miss events: once opencode's stdout stalled at a 64 KB event, and 12 minutes of a session never reached it;
 `dev_utils/opencode_trace_rebuild/rebuild_solve_out.py` rebuilds such a trace from that database.
+Output limit per model turn (all opencode agents, since 2026-12-06): the model's own `limit.output` from opencode's
+model catalog, exported as `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` (marked `=== solve.sh: output limit per model
+turn: <n> tokens` in the trace; `solve.sh` stops if the catalog has none). opencode sends `min(limit.output, that
+variable)` and the variable defaults to 32000: Ergo at max effort spent all 32000 on reasoning in 26 turns of 2 runs
+(2026-12-04, at 300k+ tokens of context), which then had no text or tool call. Use the model's limits, not a harness
+default. Without an input limit in the catalog, opencode compacts at context limit minus this output limit: 917504
+tokens for Ergo, GLM 5.4 and Muse Wonder (131072 output), 983040 for Gemini 4 Neon and Argon (65536), instead of
+1016576. Runs before 2026-12-06 had the 32000 cap.
 
 `opencode_neon` is `opencode` on Gemini 4 Neon with its own OpenRouter key `OPENROUTER_API_KEY_GEMINI_NEON`
 (`agent_config` `openrouter/google/gemini-4-neon:xhigh`; no other model is accepted). Its `solve.sh` is a copy of
@@ -242,6 +250,18 @@ written from `agents/opencode_neon/solve.sh` by one generator (keep the five in 
   (`get_judge_prompt.py`), as for `codex_openrouter_max`. Checked on 2026-12-02 with curl: streaming chat completions
   with the server tool next to function tools work on both pinned providers (the client's tool call keeps the index after
   the server's search calls, e.g. 2).
+
+- `opencode_ergo_exa_probe`: `opencode_ergo_exa` with the DONE probe (a copy of its `solve.sh`; keep the two in step).
+  Ergo ends turns with a status text in the middle of its work, which ends `opencode run`, and the other agents' resume
+  rule takes a text reply once `final_model` has files as the end of the run: 3 of 4 Ergo runs on 2026-12-02 stopped
+  after 2 h 40 min to 6 h 20 min, with unfinished work. Nothing in the events tells a deliberate finish from such a
+  status text, so the agent decides: such a session is resumed with "Nobody will reply to you. If you have finished the
+  task, reply with only the word DONE. Otherwise continue working on the task; <time> of the time limit remain.", and
+  the run ends on the reply DONE (any case, markdown and final punctuation around it allowed; `=== solve.sh: the agent
+  replied DONE; not resuming` in the trace) or at the time limit. Probes count with the resumes (10 in a row at most).
+  This gives Ergo a second chance that the Claude Code and codex agents never get (they end at the first text-only
+  turn), so keep its results apart from the plain agents'. Offline test of the DONE check:
+  `dev_utils/opencode_model_agents/test_done_probe.sh`.
 
 Test: `dev_utils/opencode_model_agents/smoke_test.sub` (any such agent; the key is the one in its `api_keys.json`).
 
