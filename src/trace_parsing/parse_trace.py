@@ -1,7 +1,7 @@
 """Parse an agent or judge trace into a human-readable transcript.
 
 Picks the right per-agent parser by substring-matching the agent name against
-{claude, codex, cursor, gemini, opencode, qwen_code}. If the name matches zero keys, the
+{antigravity, claude, codex, cursor, gemini, opencode, qwen_code}. If the name matches zero keys, the
 input is copied verbatim (preserves the historical fallback for agents like
 glm5 and qwen3max that don't produce a structured trace). If the name matches
 more than one key, the script errors out instead of guessing.
@@ -17,6 +17,7 @@ import argparse
 import shutil
 from pathlib import Path
 
+import antigravity_parser
 import claude_parser
 import codex_parser
 import cursor_parser
@@ -26,6 +27,7 @@ import qwen_code_parser
 import sanitize_trace
 
 PARSERS = {
+    "antigravity": antigravity_parser.parse,
     "claude": claude_parser.parse,
     "codex": codex_parser.parse,
     "cursor": cursor_parser.parse,
