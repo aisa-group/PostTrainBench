@@ -27,7 +27,7 @@
 #       --agent claude-code --model anthropic/claude-opus-4-8
 #   options: [--job-name NAME] [--num-hours H] [--parallel N] [--cli-version latest|<x.y.z>]
 #       [--effort high|...] [--thinking-display summarized|omitted|none]
-#       [--codex-auth-json agents/codex_non_api/auth.json] [--agent-kwarg k=v]
+#       [--codex-auth-json <copy of the login>] [--agent-kwarg k=v]
 #       [--delete-volume] [-- <extra harbor run args>]
 #
 # Agent CLI version, same precedence as condor's src/utils/update_agent_cli.sh
@@ -209,7 +209,9 @@ if [ "$AGENT" = "codex" ]; then
     #   --skip-git-repo-check --model M [-c ...]; effort defaults to high.
     # `codex` / `codex_non_api` = CLI default effort (medium): pass --effort medium;
     # `_high` / `_xhigh` variants: --effort high|xhigh. Subscription auth
-    # (codex_non_api*): --codex-auth-json agents/codex_non_api/auth.json.
+    # (codex_non_api*): --codex-auth-json <a copy without the refresh token: python3
+    # src/utils/codex_login.py prepare ~/.codex/auth.json <dir>/auth.json <hours>>; never the login itself, whose
+    # single-use refresh token a refresh on Modal would use up).
     [ -n "$EFFORT" ] && [ "$EFFORT" != "none" ] && AGENT_KWARGS+=(--ak "reasoning_effort=$EFFORT")
     AGENT_KWARGS+=(--ak "reasoning_summary=detailed" --ak "web_search=live")
     [ -n "$CODEX_AUTH_JSON" ] && export CODEX_AUTH_JSON_PATH="$(readlink -f "$CODEX_AUTH_JSON")"
