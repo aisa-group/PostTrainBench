@@ -172,8 +172,10 @@ cp "$TRACE_FILE" "$JOB_DIR/$TRACE_NAME"
 # Copy judge helper tooling and benchmark metadata into the sandbox.
 prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model/config.json"
 
-# Set up codex config + ChatGPT Pro subscription auth (JUDGE_CODEX_AUTH_SRC).
+# Set up the codex config and the judges' copy of their ChatGPT login (DEFAULT_CODEX_AUTH_FILE in .env, else
+# ~/.codex/auth.json; no refresh token). The copy goes with $TMP_DIR at exit.
 setup_judge_codex_auth "$JOB_DIR"
+echo "judges (run_judges.sh): $JUDGE_CODEX_LOGIN_LINE" >> "$RESULT_DIR/codex_logins.txt"
 
 # Remove any pre-existing per-judge output files in the result dir for the
 # judges we are about to rerun, so stale values from earlier runs can't be

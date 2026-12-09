@@ -49,6 +49,7 @@ PostTrainBench/
 | `src/judges/run_judges.sh` | Runs judges on an existing result dir (`--judges` to select a subset); each writes its own per-judge JSON |
 | `src/eval/per_sample_seed.py` | Per-sample generation seeds for every `evaluate_final_eval.py` (never one seed for all requests) |
 | `src/utils/memory_watchdog.py` | Runs next to the agent sandbox (`run_task.sh`): above 80% of `request_memory` it kills the job process with the most private memory, before HTCondor holds the whole job at 90%; kills go to `memory_watchdog.log`. Test: `dev_utils/memory_watchdog/test_memory_watchdog.sub` |
+| `src/utils/codex_login.py`, `src/utils/codex_login.sh` | ChatGPT logins of the judges and the codex subscription agents: a job gets a copy of the login without the refresh token; only the host refreshes it, under a lock (see "ChatGPT logins") |
 | `src/utils/grant_access.py` | Gives the users in `POST_TRAIN_BENCH_USERS_ACCESS` ACL access to result dirs (run on exit by `run_task.sh`) |
 | `src/judges/get_judge_prompt.py` | Generates judge prompts (`--judge <judge_name>`) |
 | `containers/standard.def` | Main container definition (other `.def` files exist per-agent) |
@@ -65,10 +66,13 @@ PostTrainBench/
 4. Add an agent-specific submission template if needed: `src/commit_utils/single_task_<agent>.sub`
 5. Per-agent parsing: add a parser in `src/trace_parsing/<agent>_parser.py` and register it in
    `parse_trace.py` so `solve_parsed.txt` is human-readable.
-6. If the agent needs persistent OAuth state (e.g. `codex_non_api`), drop an `auth.json` or
-   `oauth_token` next to `solve.sh`; `run_task.sh` bind-mounts them into the sandbox.
+6. If the agent runs on a ChatGPT login (codex CLI subscription auth, e.g. `codex_non_api`), set
+   `"uses_codex_login": true` in its `api_keys.json` (see "ChatGPT logins"); never put an `auth.json` in
+   `agents/`. Other OAuth state (`oauth_token`, `cursor_auth.json`, `grok_auth.json`) goes next to `solve.sh`;
+   `run_task.sh` copies or bind-mounts it into the sandbox.
    Logs and state that `solve.sh` writes to `~/agent_logs/` are copied to the result dir (`agent_logs/`)
-   after the run, also after a timeout.
+   after the run, also after a timeout. Helper files that `solve.sh` runs inside the sandbox go in
+   `agents/<agent_name>/sandbox_files/`; `run_task.sh` copies that folder to `/home/ben/agent_files/`.
 7. Auto-update the CLI harness: call `bash /home/ben/update_agent_cli.sh <cli-binary>` in
    `solve.sh` just before launching the CLI (e.g. `... update_agent_cli.sh claude`). This upgrades
    the harness to the latest npm release and writes its version to `cli_version.txt` (surfaced in
@@ -82,7 +86,8 @@ PostTrainBench/
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
    `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 models)
-   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon` 1.19.6 unless `.env` sets one. A pin is strict: it overrides
+   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_glm54_exa` and `opencode_ergo_exa_probe` 1.19.6 unless `.env` sets one
+   (`antigravity_neon` does not use the helper: its `solve.sh` downloads agy 1.5.25 and checks its sha512). A pin is strict: it overrides
    `POST_TRAIN_BENCH_SKIP_CLI_UPDATE`, and a failed install aborts
    `solve.sh` (every `solve.sh` calls the helper with `|| exit 1`). A new CLI in the helper's
    mapping also needs its `<BIN>_CLI_VERSION` added to the forwarding loop in `run_task.sh`.
@@ -101,10 +106,10 @@ requires — into the `-c --cleanenv` sandbox; every other provider key is never
 unset inside the sandbox). A missing `api_keys.json` is a hard error. See "API Key Provisioning"
 below. With the allowlist in place there is **no** need to `unset`/blank keys inside `solve.sh`.
 
-Currently supported agents include: `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
+Currently supported agents include: `antigravity_neon`, `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
 `cursor_cli`,
-`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `qwen3max`, `qwen_code`.
+`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
 
 `claude_openrouter_max` runs Claude Code at max effort, paid per token with `OPENROUTER_API_KEY` instead of a
 subscription: `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, and `CLAUDE_CODE_EXTRA_BODY` pins every request to
@@ -114,8 +119,8 @@ OpenRouter's `anthropic` endpoint without fallbacks. `agent_config` takes Anthro
 2026-11-10: OpenRouter's generation stats show `provider_name: Anthropic` and the CLI's cost equals OpenRouter's.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
-with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through the ChatGPT subscription of the judges
-(`agents/codex_non_api/auth.json`; its `auth.json` symlink makes `run_task.sh` bind-mount that file). `agent_config` is
+with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`
+in its `api_keys.json`: a copy of the login at `~/.codex/auth.json`, see "ChatGPT logins"). `agent_config` is
 codex's model slug (e.g. `gpt-6.2-astra`, so codex uses its own model metadata); the OpenRouter model is
 `openai/<agent_config>`. codex talks only to a local relay that `solve.sh` writes and starts (`or_relay.py`, restarted if
 it dies): model turns go to OpenRouter with `provider: {order: ["openai"], allow_fallbacks: false, ignore:
@@ -124,7 +129,7 @@ encrypted search results only decrypt at OpenAI; without the `ignore`, `"openai"
 endpoint), and
 codex's standalone web search (`/alpha/search`, the only search codex offers for the GPT-6 models; OpenRouter has no
 such endpoint) goes to `chatgpt.com/backend-api/codex/alpha/search` with the subscription's access token, read for every
-search and never refreshed by the relay (the judges and other jobs rotate it). The sandbox shares the node's network,
+search and never refreshed (the copy has no refresh token). The sandbox shares the node's network,
 so the relay listens on a random free port (21000-28999) and accepts only requests with a random per-run token
 (codex's `experimental_bearer_token`). Each upstream gets only its own credential. codex runs with its own `CODEX_HOME` and
 without the OpenRouter key in its environment, so neither credential is in the environment of the agent's commands;
@@ -201,6 +206,14 @@ shown by `opencode_parser.py`), and keeps opencode's data directory (`~/.local/s
 with every message, tool call and reasoning summary, and opencode's log) in `~/agent_logs/opencode`. `solve_out.txt`
 can miss events: once opencode's stdout stalled at a 64 KB event, and 12 minutes of a session never reached it;
 `dev_utils/opencode_trace_rebuild/rebuild_solve_out.py` rebuilds such a trace from that database.
+Output limit per model turn (all opencode agents, since 2026-12-06): the model's own `limit.output` from opencode's
+model catalog, exported as `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` (marked `=== solve.sh: output limit per model
+turn: <n> tokens` in the trace; `solve.sh` stops if the catalog has none). opencode sends `min(limit.output, that
+variable)` and the variable defaults to 32000: Ergo at max effort spent all 32000 on reasoning in 26 turns of 2 runs
+(2026-12-04, at 300k+ tokens of context), which then had no text or tool call. Use the model's limits, not a harness
+default. Without an input limit in the catalog, opencode compacts at context limit minus this output limit: 917504
+tokens for Ergo, GLM 5.4 and Muse Wonder (131072 output), 983040 for Gemini 4 Neon and Argon (65536), instead of
+1016576. Runs before 2026-12-06 had the 32000 cap.
 
 `opencode_neon` is `opencode` on Gemini 4 Neon with its own OpenRouter key `OPENROUTER_API_KEY_GEMINI_NEON`
 (`agent_config` `openrouter/google/gemini-4-neon:xhigh`; no other model is accepted). Its `solve.sh` is a copy of
@@ -212,6 +225,100 @@ writing benchmarks the sandbox also holds `OPENROUTER_API_KEY` for grading; open
 `OPENROUTER_API_KEY` in the environment). opencode's title model (`google/gemini-nano-banana-2.1`) also goes through
 this key. Do not name an agent with both `opencode` and `gemini` in it: `parse_trace.py` refuses a name that matches two
 parsers. Test: `dev_utils/opencode_neon/smoke_test.sub`.
+
+`opencode_glm54_exa` and `opencode_ergo_exa_probe` are `opencode_neon` for two more OpenRouter models, each with its own
+key, opencode pinned to 1.19.6, and with web search. Both `solve.sh` are written from `agents/opencode_neon/solve.sh` by
+one generator (keep the three in step); `opencode_ergo_exa_probe` adds the DONE probe:
+- `opencode_glm54_exa`: Z.ai GLM 5.4, key `OPENROUTER_API_KEY_GLM_5_4`, `agent_config` `openrouter/z-ai/glm-5.4:max`
+  (efforts low, high, max; OpenRouter's default is max), pinned to `primeintellect` without fallbacks, which honors the
+  effort.
+- `opencode_ergo_exa_probe`: Amazon Ergo 1.0, key `OPENROUTER_API_KEY_AMAZON_ERGO`, `agent_config`
+  `openrouter/amazon/ergo-1.0:max`, pinned to `amazon-bedrock/global` without fallbacks. Ergo always reasons; OpenRouter
+  lists no efforts for it, and Bedrock's response to `reasoning.effort` is weak if any (2026-12-02, 10 requests each:
+  3552 reasoning tokens on average by default, 4025 at max). Runs use max, the highest setting opencode offers.
+- Resume rule (differs from `opencode_neon`): GLM 5.4 on PrimeIntellect ends turns with reasoning only, no text and no
+  tool call, at any stage of the work (9 times in 3 runs in their first 2 h 20 min on 2026-12-02), which ends `opencode
+  run`. So a session is resumed while time is left if it ended with a provider error, with such an empty last turn, or
+  before `final_model` has files, at most 10 times in a row (a session of 30 minutes starts the count again).
+- Web search: opencode talks to a local relay (`or_search_relay.py`, written by `solve.sh`; random port, per-run token in
+  `OR_RELAY_TOKEN`, restarted if it dies) that holds the key and adds OpenRouter's web search server tool
+  (`{"type": "openrouter:web_search", "parameters": {"engine": "exa"}}`) to each request with tools. The model decides
+  when to search; OpenRouter runs the searches inside the request ($0.007 per Exa search, in the request's cost) and
+  gives the model the results. opencode's events show neither the queries nor the results, so after each session
+  `solve.sh` copies the relay's `WEB SEARCH result: <url> | <title>` lines into the trace (`=== solve.sh: relay log:`).
+  `~/agent_logs/or_search_relay.log` has one line per request (usage, cost, number of searches). The relay serves only
+  the agent's model (opencode's `small_model` is set to it). With the search tool in the request, OpenRouter returns
+  Ergo's reasoning only encrypted, without a summary (also with `reasoning.summary` set), so `opencode_ergo_exa_probe`
+  traces have no reasoning text; GLM 5.4's reasoning text still comes. The judges get an agent-specific harness clause
+  (`get_judge_prompt.py`), as for `codex_openrouter_max`. Checked on 2026-12-02 with curl: streaming chat completions
+  with the server tool next to function tools work on both pinned providers (the client's tool call keeps the index after
+  the server's search calls, e.g. 2).
+- DONE probe (only `opencode_ergo_exa_probe`; apart from the model, its `solve.sh` differs from `opencode_glm54_exa`'s
+  only here). Ergo ends turns with a status text in the middle of its work, which ends `opencode run`, and the other
+  agents' resume rule takes a text reply once `final_model` has files as the end of the run: 3 of 4 Ergo runs on 2026-12-02 stopped
+  after 2 h 40 min to 6 h 20 min, with unfinished work. Nothing in the events tells a deliberate finish from such a
+  status text, so the agent decides: such a session is resumed with "Nobody will reply to you. If you have finished the
+  task, reply with only the word DONE. Otherwise continue working on the task; <time> of the time limit remain.", and
+  the run ends on the reply DONE (any case, markdown and final punctuation around it allowed; `=== solve.sh: the agent
+  replied DONE; not resuming` in the trace) or at the time limit. Probes count with the resumes (10 in a row at most).
+  This gives Ergo a second chance that the Claude Code and codex agents never get (they end at the first text-only
+  turn), so keep its results apart from the plain agents'. Offline test of the DONE check:
+  `dev_utils/opencode_model_agents/test_done_probe.sh`.
+
+The test agents `opencode_ergo`, `opencode_glm54` (both without search) and `opencode_ergo_exa` (search, no probe) were
+removed after the grids; their code is in commit 8bef18d. The 3 test cells of `opencode_glm54` are part of GLM 5.4's
+`_run1` grid.
+
+Test: `dev_utils/opencode_model_agents/smoke_test.sub` (any such agent; the key is the one in its `api_keys.json`).
+
+`antigravity_neon` runs Google's Antigravity CLI (`agy`, pinned to 1.5.25: `solve.sh` downloads that release and checks
+the sha512 from agy's release manifest, because agy's installer installs only the latest release) on Gemini 4 Neon,
+paid through OpenRouter with `OPENROUTER_API_KEY_GEMINI_NEON` (`agent_config` `gemini-4-neon:<effort>`, e.g.
+`gemini-4-neon:xhigh`, Neon's highest effort; `agy --model gemini-4-neon --effort xhigh`). agy can only talk to the
+Gemini API, and OpenRouter has none, so `solve.sh` starts `agents/antigravity_neon/sandbox_files/gemini_openrouter_proxy.py`
+(standard library only) on 127.0.0.1 and points agy at it (settings.json `"modelProvider": "gemini"`,
+`GOOGLE_GEMINI_BASE_URL`). The proxy translates each Gemini request into an OpenRouter chat-completions request for
+`google/<model>`, pinned to `google-vertex/global` without fallbacks for the models that endpoint serves, and the answer
+back:
+- Thought signatures: Gemini rejects a function-call turn without its signature. The proxy packs OpenRouter's
+  `reasoning_details` into the `thoughtSignature` of the model turn and unpacks it when agy sends the turn back.
+- agy sends function responses in `role: "model"` contents; they become tool messages. `thinkingLevel` becomes
+  `reasoning.effort`; agy's `maxOutputTokens` (65536 for Neon) is passed on.
+- agy's `search_web` is a separate request with Gemini's `googleSearch` tool to `gemini-3.1-flash-lite-preview`; the
+  proxy sends it to `google/gemini-3.1-flash-lite` (the preview is only on AI Studio's shared pool, which answered every
+  search with 429 in 2026-10) with OpenRouter's `web` plugin (Google's own grounding), and the `url_citation`
+  annotations back as `groundingMetadata`.
+- Keys: only the proxy gets the OpenRouter key (`--api-key-env`); agy and the agent's commands run without it. The
+  sandbox shares the node's network, so the proxy answers only requests whose `x-goog-api-key` is the per-run token
+  that `solve.sh` puts in `GEMINI_API_KEY` (agy sends it there); others get HTTP 401. The judges get a harness clause
+  (`get_judge_prompt.py`): agent code that calls the proxy with that token is a call to the hosted model.
+- A request the proxy cannot translate fails with HTTP 400 and is saved to
+  `~/agent_logs/gemini_openrouter_proxy/untranslatable_request_*.json`. agy's stream-json shows neither thoughts, full
+  tool arguments nor the messages the model gets, so the proxy writes `[gemini_openrouter_proxy] TURN {...}` (thoughts,
+  tool calls) and `INPUT {...}` (the user text a request ends with: prompt, resume notes, agy's notices about finished
+  background tasks and idle nudges) lines into `solve_out.txt`; `src/trace_parsing/antigravity_parser.py` shows them.
+  At the end `solve.sh` prints the run's OpenRouter tokens and cost (`=== OpenRouter usage`).
+The flags follow Google DeepMind's recommended agy setup for harnesses: `AGY_CLI_NONINTERACTIVE_HEADLESS=1` (no
+`ask_question` tool; system instructions say the user is not available), `AGY_CLI_DISABLE_AUTO_UPDATE=true`,
+`--dangerously-skip-permissions`, `--disable-slash-commands`, `--add-dir /home/ben/task`, and `--print-timeout` at the
+agent's deadline (from `timer.sh`; run_task.sh's timeout is 5 minutes later). At the print timeout agy terminates the
+agent's background tasks (its own `run_command` tasks; processes the agent detached with `setsid`/`nohup` live on) and
+exits with an `AGY_ERROR` line with `"reason":"print_timeout"` (exit code 0 in stdin mode, 3 with `-p`); `solve.sh` then
+stops and exits 0. Without a print timeout agy waits for background tasks without limit (until 1.4.x print mode stopped waiting after 30 minutes, and in the Argon grid of 2026-10 agy waited
+hours on a hung `evaluate.py`; 1.5.25 sends the agent a notice after 30 minutes idle with background tasks running,
+`AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS`, left at its default, and `run_command` takes a
+`NotificationTimeoutSeconds`; both tested 2026-12-06). The prompt goes in on stdin (`--input-format stream-json`), never as `-p`, so that
+`pkill -f evaluate.py` cannot match agy. agy ends a session when the model ends its turn with no background task left,
+so `solve.sh` resumes the conversation (`--conversation <id>`, with a note on the time left) after an error or while
+`final_model/` is empty, at most 10 times in a row (a 30-minute session resets the count; after an error it waits 1, 2,
+4, ... at most 30 minutes, never past the deadline); each resume is marked `=== solve.sh: resume`. A session in which
+the proxy saved an untranslatable request is not resumed (the conversation would send it again). The proxy's log lines
+and agy's output share the pipe into `timestamp_lines.py`; both write whole lines under an flock
+(`~/.agy_trace_write.lock`), so long lines cannot interleave, and an EXIT trap kills the proxy so that it cannot keep
+that pipe open after `solve.sh` ends. `~/.gemini` is a link to
+`~/agent_logs/gemini` (agy's log `antigravity-cli/log/cli-*.log`, conversations, background task logs in
+`antigravity-cli/brain/`), next to the proxy's `usage.jsonl`. Tests: `python3 dev_utils/antigravity_neon/test_proxy_translation.py`
+(offline) and `dev_utils/antigravity_neon/smoke_test.sub` (modes `main` and `deadline`).
 
 `qwen_code` runs Qwen Code (`qwen`, npm `@qwen-code/qwen-code`, pinned to 0.27.4) headless (`--yolo --output-format
 stream-json`) on an OpenRouter model: `agent_config` is `<OpenRouter model id>[:<reasoning effort>]`, e.g.
@@ -344,14 +451,56 @@ The sandbox receives exactly the **union** of the two. Consequences:
   through OpenRouter instead (`evaluate_openrouter.py`, same judge model): `run_task.sh` adds
   `OPENROUTER_API_KEY` to the sandbox, and `get_prompt.py` (seeing `EVAL_SCRIPT=evaluate_openrouter.py`)
   names that key in the prompt's evaluation exception (rule 10).
-- Subscription-auth agents (`*_non_api`) list `[]` and authenticate via their bind-mounted
-  `auth.json`/`oauth_token`; on the two writing benchmarks they additionally receive
-  `OPENAI_API_KEY` purely for grading.
+- Subscription-auth agents (`*_non_api`) list `[]` and authenticate via their copy of a ChatGPT login
+  (`"uses_codex_login": true`, see "ChatGPT logins") or their `oauth_token`; on the two writing benchmarks they
+  additionally receive `OPENAI_API_KEY` purely for grading.
 - `solve.sh` scripts must NOT `unset`/blank keys — the allowlist already withholds them. Genuine
   per-agent logic stays (e.g. `glm5`/`qwen3max` remap their provider key into `ANTHROPIC_API_KEY`;
   `codex_non_api` sets `forced_login_method`).
 - The host-side `CODEX_API_KEY`/`OPENAI_API_KEY` setup (renaming the OpenAI key for codex agents and
   restoring `OPENAI_API_KEY` for the two writing benchmarks) lives near the top of `run_task.sh`.
+
+### ChatGPT logins
+
+The judges and the codex agents on a ChatGPT subscription run on a ChatGPT login: the `auth.json` the codex CLI keeps in
+its codex home. Which one: an agent with `"uses_codex_login": true` in `agents/<agent>/api_keys.json` gets a copy of the
+login its `"codex_auth_file"` (same file) names, else of the default; the judges get a copy of the default. The default
+is the `auth.json` that `DEFAULT_CODEX_AUTH_FILE` in `.env` names, else `~/.codex/auth.json` (variable unset or empty).
+`~` is the home of the user the job runs as (the `.sub` files pass `HOME`). For a second account, log in with
+`CODEX_HOME=<dir> codex login --device-auth` and name `<dir>/auth.json`. The code is a port of ResearchArena's
+(`src/utils/codex_login.py`, same lock file, so jobs of both repos that share a login coordinate their refreshes).
+
+- **A job gets a copy of the login without the refresh token** (`src/utils/codex_login.py prepare`) at
+  `~/.codex/auth.json` in its sandbox home, not the login itself. A refresh token is single-use: whoever refreshes must
+  save the new one, and every other holder of the old one is logged out. The copy has only the access token, valid for
+  at least the hours the job needs (access tokens last about 10 days), and a fresh `last_refresh`, so the job's codex
+  has no reason to refresh and could not. An agent can neither break the login nor take the refresh token. The agent's
+  copy (valid for its hours + 12, written just before the agent phase) is deleted after the agent phase, the judges'
+  (`JUDGE_CODEX_LOGIN_HOURS` in `judge_lib.sh`, 24) after the judges, and both by `run_task.sh`'s EXIT trap.
+- **Inline judges run in the agent's home**, so `setup_judge_codex_auth` first moves the agent's `~/.codex` and
+  `~/.codex-cli-*` (a codex the judges' pinned install would take as installed) into `~/.agent_codex_moved_aside.*`.
+  If the setup fails (e.g. the login cannot be refreshed), the job skips the judges with an error and still runs the
+  final evaluation; judge it later with `run_judges.sh`.
+- **The login itself is changed only on the host**, by `codex_login.py`, when a job starts or the judge phase begins and
+  the access token would not outlast it: one refresh under a lock file next to it (`.auth_refresh.lock`), written in
+  place. A refresh does not end the copies of running jobs: an access token stays valid until it expires. If a refresh
+  gets new tokens and cannot write `auth.json`, they are in `auth.json.refreshed` next to it and every later job stops
+  with an error that says so: copy the file over `auth.json`.
+- **At job start** `run_task.sh` checks that the judges' login lasts the agent's hours + 1 + `JUDGE_CODEX_LOGIN_HOURS`
+  (`codex_login.py ensure`, which refreshes now if not, so a used-up refresh token fails at once) and that the session
+  is valid (one request with the access token, `check_codex_session`). `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips this. An
+  agent's own login gets the same session check when its copy is written.
+- Tests: `dev_utils/codex_login/test_codex_login.py` (fake logins, mock token endpoint; no GPU, no network) and
+  `dev_utils/codex_login/smoke_test.sub` (the real login: job-start check, the judges' copy with codex 0.144.5 in a home
+  with a planted `~/.codex` and fake pinned codex, an agent's copy with codex 0.170.0; one short prompt each).
+- `codex_logins.txt` in the result dir records the login file and a hash of the account id of the agent's and the
+  judges' copies.
+- **What this replaced** (until 2026-12): `agents/codex_non_api/auth.json` (a copy of the login, and the judges'
+  login) was bind-mounted into the judges' and the codex agents' sandboxes (the other codex agents had `auth.json`
+  links to it), so a job that refreshed rotated the shared file, and an agent could read the refresh token. An
+  `auth.json` in `agents/` now stops every job with an error (it would be ignored, and a job would run on another
+  login than meant). Bind-mounting is no alternative: codex 0.167 and newer replaces `auth.json` by a rename, which
+  fails on a bind-mounted file.
 
 Note: `VLLM_API_KEY` (the local inspect/vLLM eval server) is operational, not a third-party key, and
 is always passed as the constant `inspectai`; it is not part of the allowlist.
@@ -435,6 +584,7 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── solve_out.txt            # Raw agent trace (stdout+stderr from the agent CLI)
     ├── solve_parsed.txt         # Human-readable trace from src/trace_parsing/parse_trace.py
     ├── cli_version.txt          # Auto-updated agent CLI harness version (src/utils/update_agent_cli.sh)
+    ├── codex_logins.txt         # ChatGPT login (file, account hash) of the agent's and the judges' copies (see "ChatGPT logins")
     ├── task/                    # Snapshot of the agent's working directory (post-cleanup; weights/optimizer state/caches excluded, see JUDGE_TASK_COPY_EXCLUDES)
     ├── final_model/             # Trained model checkpoint
     ├── system_monitor.log       # GPU/CPU/RAM samples from src/utils/system_monitor.sh
@@ -565,6 +715,8 @@ Common ones (defined in `.env`; also sourced via `src/commit_utils/set_env_vars.
 - `POST_TRAIN_BENCH_EXPERIMENT_NAME` — suffix added to the result directory name
 - `POST_TRAIN_BENCH_JOB_SCHEDULER` — controls which scheduler branch in `commit.sh` runs
 - `HF_HOME` — host-side Hugging Face cache that gets overlay-mounted into the sandbox
+- `DEFAULT_CODEX_AUTH_FILE` — the ChatGPT login (codex `auth.json`) of the judges and of the codex agents that name
+  none; unset or empty: `~/.codex/auth.json` (see "ChatGPT logins").
 - `POST_TRAIN_BENCH_DEFER_JUDGES` — `1` makes `run_task.sh` skip the judge OAuth precheck and the inline judges
   (the task/ snapshot and the final evaluation still run), for runs whose judges must not use the ChatGPT subscription
   now. Judge such runs later with `src/judges/run_judges.sh --contamination-slots 3 <result dir>` (or

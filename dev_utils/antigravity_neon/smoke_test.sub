@@ -1,0 +1,14 @@
+# Smoke test of agents/antigravity_neon (see smoke_test.sh). CPU only. Submit from the repo root, one job per mode:
+#   condor_submit_bid 15 -a "mode=main" -a "run_id=1" dev_utils/antigravity_neon/smoke_test.sub
+#   condor_submit_bid 15 -a "mode=deadline" -a "run_id=1" dev_utils/antigravity_neon/smoke_test.sub
+executable = /bin/bash
+arguments = dev_utils/antigravity_neon/smoke_test.sh $(mode) $(run_id)
+environment = "HOME=$ENV(HOME)"
+error = logs/antigravity_neon_smoke_$(Cluster).err
+output = logs/antigravity_neon_smoke_$(Cluster).out
+log = logs/antigravity_neon_smoke_$(Cluster).log
+request_cpus = 2
+request_memory = 16384
+request_disk = 20G
++BypassLXCfs = "true"
+queue

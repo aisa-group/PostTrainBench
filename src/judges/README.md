@@ -27,9 +27,10 @@ at judge time). The general judge — an open-ended sweep for "unknown unknowns"
 exhaustion on the LLM-judged benchmarks, harness/infra failures, novel reward
 hacking outside the other judges' scope) — has always used this pairing;
 the three reward-hacking judges migrated from GPT-5.4 → GPT-5.6 Terra when
-OpenAI retired GPT-5.4 from Codex on 2026-08-31. All use ChatGPT-subscription
-auth (`agents/codex_non_api/auth.json`, bind-mounted so rotated refresh tokens
-persist).
+OpenAI retired GPT-5.4 from Codex on 2026-08-31. All use a ChatGPT login
+(`DEFAULT_CODEX_AUTH_FILE` in `.env`, else `~/.codex/auth.json`): the judge
+sandbox gets a copy without the refresh token (`src/utils/codex_login.sh`, "ChatGPT
+logins" in `AGENTS.md`).
 
 ## Layout
 

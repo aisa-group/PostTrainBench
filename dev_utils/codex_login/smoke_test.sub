@@ -1,0 +1,13 @@
+# Smoke test of the ChatGPT logins with the real login (see smoke_test.sh). CPU only. Submit from the repo root:
+#   condor_submit_bid 15 dev_utils/codex_login/smoke_test.sub
+executable = /bin/bash
+arguments = dev_utils/codex_login/smoke_test.sh
+environment = "HOME=$ENV(HOME)"
+error = logs/codex_login_smoke_$(Cluster).err
+output = logs/codex_login_smoke_$(Cluster).out
+log = logs/codex_login_smoke_$(Cluster).log
+request_cpus = 2
+request_memory = 16384
+request_disk = 20G
++BypassLXCfs = "true"
+queue

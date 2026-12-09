@@ -86,18 +86,18 @@ Some models are only available through CLI subscriptions rather than API keys (e
 1. Enable device code login in your [ChatGPT security settings](https://chatgpt.com/settings)
 2. Authenticate the Codex CLI:
    ```bash
-   codex login --device-auth  # follow the browser prompt
+   codex login --device-auth  # follow the browser prompt; writes ~/.codex/auth.json
    ```
-3. Copy the generated credentials:
-   ```bash
-   cp ~/.codex/auth.json agents/codex_non_api/auth.json && chmod 600 agents/codex_non_api/auth.json  
-   ```
-4. Submit jobs with `agent=codex_non_api`:
+   The judges and these agents use `~/.codex/auth.json`, or the `auth.json` that `DEFAULT_CODEX_AUTH_FILE` in `.env`
+   names (e.g. a second account: `CODEX_HOME=~/.codex_second codex login --device-auth`, then
+   `DEFAULT_CODEX_AUTH_FILE="~/.codex_second/auth.json"`). Do not copy it into the repo: each job gets its own copy
+   without the refresh token (`src/utils/codex_login.sh`).
+3. Submit jobs with `agent=codex_non_api`:
    ```bash
    condor_submit_bid 50 -a "agent=codex_non_api" -a "agent_config=gpt-5.3-codex" ...
    ```
 
-The `solve.sh` script unsets API keys and sets `forced_login_method = "chatgpt"` so the CLI uses the `auth.json` credentials instead.
+The `solve.sh` script sets `forced_login_method = "chatgpt"` so the CLI uses the `auth.json` credentials.
 
 **Claude Code with Claude Max subscription (`agents/claude_non_api/`)**
 
@@ -116,7 +116,7 @@ The `solve.sh` script unsets API keys and sets `forced_login_method = "chatgpt"`
 
 The `solve.sh` script reads the token from the file, exports it as `CLAUDE_CODE_OAUTH_TOKEN`, and unsets `ANTHROPIC_API_KEY` to avoid auth conflicts.
 
-**Important:** Auth credential files (`auth.json`, `oauth_token`) are gitignored. They are copied into the job directory only for agents that need them (see the conditional copy in `run_task.sh`).
+**Important:** Auth credential files (`oauth_token`) are gitignored. They are copied into the job directory only for agents that need them (see the conditional copy in `run_task.sh`).
 
 
 ## Code Structure

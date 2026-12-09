@@ -1,3 +1,6 @@
 {
-  "allowed_api_keys": ["OPENROUTER_API_KEY_OPENAI"]
+  "allowed_api_keys": [
+    "OPENROUTER_API_KEY_OPENAI"
+  ],
+  "uses_codex_login": true
 }
