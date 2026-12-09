@@ -1,13 +1,13 @@
 #!/bin/bash
 
 # opencode on Amazon's Ergo 1.0 through OpenRouter, with its own OpenRouter key OPENROUTER_API_KEY_AMAZON_ERGO, and web search (Exa),
-# with the DONE probe. A copy of agents/opencode_ergo_exa/solve.sh (keep the two in step) that differs only in the
-# resume rule: a session that ends with a text reply once final_model has files is not the end of the run. solve.sh asks
+# with the DONE probe. Apart from the model, it differs from agents/opencode_glm54_exa/solve.sh only in the resume
+# rule: a session that ends with a text reply once final_model has files is not the end of the run. solve.sh asks
 # the agent whether it has finished ("the DONE probe", see "`opencode run` ends the session" below) and stops only on
 # the reply DONE. Ergo ends turns with a status text in the middle of its work (3 of 4 runs on 2026-12-02 stopped after
 # 2 h 40 min to 6 h 20 min that way, with unfinished work and 3 h 40 min to 7 h 20 min left).
-# opencode_ergo_exa was written from agents/opencode_neon/solve.sh by a generator (keep the copies in step: opencode_neon, opencode_ergo, opencode_glm54, opencode_ergo_exa, opencode_glm54_exa); it
-# differs in:
+# Without the probe, it was written from agents/opencode_neon/solve.sh by a generator (keep the copies in step:
+# opencode_neon, opencode_glm54_exa, opencode_ergo_exa_probe); it differs from opencode_neon in:
 #   - opencode.json: only the openrouter provider, with the key OPENROUTER_API_KEY_AMAZON_ERGO, and the model pinned to
 #     OpenRouter's amazon-bedrock/global endpoint without fallbacks. On the two writing benchmarks the sandbox also has
 #     OPENROUTER_API_KEY for evaluate_openrouter.py's grader; opencode does not use it, because the apiKey in

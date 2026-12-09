@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # opencode on Z.ai's GLM 5.4 through OpenRouter, with its own OpenRouter key OPENROUTER_API_KEY_GLM_5_4, and web search (Exa).
-# Written from agents/opencode_neon/solve.sh by a generator (keep the copies in step: opencode_neon, opencode_ergo, opencode_glm54, opencode_ergo_exa, opencode_glm54_exa); it
+# Written from agents/opencode_neon/solve.sh by a generator (keep the copies in step: opencode_neon, opencode_glm54_exa, opencode_ergo_exa_probe); it
 # differs in:
 #   - opencode.json: only the openrouter provider, with the key OPENROUTER_API_KEY_GLM_5_4, and the model pinned to
 #     OpenRouter's primeintellect endpoint without fallbacks. On the two writing benchmarks the sandbox also has

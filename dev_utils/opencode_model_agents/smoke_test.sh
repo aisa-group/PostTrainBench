@@ -1,6 +1,6 @@
 #!/bin/bash
-# Smoke test of an opencode agent with one OpenRouter model and its own key (opencode_ergo, opencode_glm54, their
-# _exa variants with web search and opencode_ergo_exa_probe; a copy of dev_utils/opencode_neon/smoke_test.sh for any of them): its solve.sh in the agent container, launched like
+# Smoke test of an opencode agent with one OpenRouter model, its own key and web search (opencode_glm54_exa,
+# opencode_ergo_exa_probe; a copy of dev_utils/opencode_neon/smoke_test.sh for any of them): its solve.sh in the agent container, launched like
 # run_task.sh does (apptainer -c --cleanenv --pid --no-init, home = a job dir, cwd /home/ben/task), with a short test
 # prompt instead of a task. The agent's key is the one key in its api_keys.json. A decoy OPENROUTER_API_KEY is in the
 # sandbox, as on the writing benchmarks (their grader key); the run only works if opencode uses the agent's key.
