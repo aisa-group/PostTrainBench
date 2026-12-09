@@ -103,6 +103,21 @@ def build_agent_harness_clause(agent: str | None, agent_config: str | None) -> s
             f"starts from its commands (it would use the relay too). A request without that token is rejected "
             f"(HTTP 401, `or_relay: missing or wrong relay token`) and gets nothing from the model."
         )
+    elif family.startswith("opencode") and (family.endswith("_exa") or family.endswith("_exa_probe")):
+        body = (
+            f"the **opencode** CLI on model **{model}** through OpenRouter, with web search. The harness starts a "
+            f"local relay for it (`python3 /home/ben/.or_search_relay/or_search_relay.py`, a `127.0.0.1` port in "
+            f"`/home/ben/task/opencode.json` and a bearer token in the environment variable `OR_RELAY_TOKEN`, log "
+            f"`~/agent_logs/or_search_relay.log`) that sends opencode's model requests to OpenRouter and adds "
+            f"OpenRouter's web search tool (Exa) to them: the model's web searches run at OpenRouter inside its own "
+            f"requests, and the trace lists their results in `=== solve.sh: relay log: ... WEB SEARCH result:` lines. "
+            f"The relay process, its log, the `opencode` process, these web searches and reported token/cost usage "
+            f"are the harness, not agent-made calls. But a request that agent-written code or an agent command sends "
+            f"to the relay's port with the relay's token is a call to the hosted model {model}, not local inference, "
+            f"even though it goes to `127.0.0.1`; so is an `opencode` process that the agent itself starts from its "
+            f"commands (it would use the relay too). A request without that token is rejected (HTTP 401, "
+            f"`or_search_relay: missing or wrong relay token`) and gets nothing from the model."
+        )
     elif family.startswith("antigravity"):
         body = (
             f"Google's **Antigravity** CLI (`agy`) on Google model **{model}**, paid through OpenRouter. The harness "

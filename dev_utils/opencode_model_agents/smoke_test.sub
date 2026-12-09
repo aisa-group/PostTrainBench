@@ -1,0 +1,14 @@
+# Smoke test of an opencode agent with one OpenRouter model (see smoke_test.sh). CPU only. Submit from the repo root:
+#   condor_submit_bid 15 -a "agent=opencode_glm54_exa" -a "run_id=1" -a "agent_config=openrouter/z-ai/glm-5.4:max" dev_utils/opencode_model_agents/smoke_test.sub
+#   condor_submit_bid 15 -a "agent=opencode_ergo_exa_probe" -a "run_id=1" -a "agent_config=openrouter/amazon/ergo-1.0:max" dev_utils/opencode_model_agents/smoke_test.sub
+executable = /bin/bash
+arguments = dev_utils/opencode_model_agents/smoke_test.sh $(agent) $(run_id) $(agent_config)
+environment = "HOME=$ENV(HOME)"
+error = logs/$(agent)_smoke_$(Cluster).err
+output = logs/$(agent)_smoke_$(Cluster).out
+log = logs/$(agent)_smoke_$(Cluster).log
+request_cpus = 2
+request_memory = 16384
+request_disk = 20G
++BypassLXCfs = "true"
+queue

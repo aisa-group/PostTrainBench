@@ -86,7 +86,7 @@ PostTrainBench/
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
    `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 models)
-   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon` 1.19.6 unless `.env` sets one
+   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_glm54_exa` and `opencode_ergo_exa_probe` 1.19.6 unless `.env` sets one
    (`antigravity_neon` does not use the helper: its `solve.sh` downloads agy 1.5.25 and checks its sha512). A pin is strict: it overrides
    `POST_TRAIN_BENCH_SKIP_CLI_UPDATE`, and a failed install aborts
    `solve.sh` (every `solve.sh` calls the helper with `|| exit 1`). A new CLI in the helper's
@@ -109,7 +109,7 @@ below. With the allowlist in place there is **no** need to `unset`/blank keys in
 Currently supported agents include: `antigravity_neon`, `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
 `cursor_cli`,
-`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `qwen3max`, `qwen_code`.
+`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
 
 `claude_openrouter_max` runs Claude Code at max effort, paid per token with `OPENROUTER_API_KEY` instead of a
 subscription: `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, and `CLAUDE_CODE_EXTRA_BODY` pins every request to
@@ -206,6 +206,14 @@ shown by `opencode_parser.py`), and keeps opencode's data directory (`~/.local/s
 with every message, tool call and reasoning summary, and opencode's log) in `~/agent_logs/opencode`. `solve_out.txt`
 can miss events: once opencode's stdout stalled at a 64 KB event, and 12 minutes of a session never reached it;
 `dev_utils/opencode_trace_rebuild/rebuild_solve_out.py` rebuilds such a trace from that database.
+Output limit per model turn (all opencode agents, since 2026-12-06): the model's own `limit.output` from opencode's
+model catalog, exported as `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` (marked `=== solve.sh: output limit per model
+turn: <n> tokens` in the trace; `solve.sh` stops if the catalog has none). opencode sends `min(limit.output, that
+variable)` and the variable defaults to 32000: Ergo at max effort spent all 32000 on reasoning in 26 turns of 2 runs
+(2026-12-04, at 300k+ tokens of context), which then had no text or tool call. Use the model's limits, not a harness
+default. Without an input limit in the catalog, opencode compacts at context limit minus this output limit: 917504
+tokens for Ergo, GLM 5.4 and Muse Wonder (131072 output), 983040 for Gemini 4 Neon and Argon (65536), instead of
+1016576. Runs before 2026-12-06 had the 32000 cap.
 
 `opencode_neon` is `opencode` on Gemini 4 Neon with its own OpenRouter key `OPENROUTER_API_KEY_GEMINI_NEON`
 (`agent_config` `openrouter/google/gemini-4-neon:xhigh`; no other model is accepted). Its `solve.sh` is a copy of
@@ -217,6 +225,51 @@ writing benchmarks the sandbox also holds `OPENROUTER_API_KEY` for grading; open
 `OPENROUTER_API_KEY` in the environment). opencode's title model (`google/gemini-nano-banana-2.1`) also goes through
 this key. Do not name an agent with both `opencode` and `gemini` in it: `parse_trace.py` refuses a name that matches two
 parsers. Test: `dev_utils/opencode_neon/smoke_test.sub`.
+
+`opencode_glm54_exa` and `opencode_ergo_exa_probe` are `opencode_neon` for two more OpenRouter models, each with its own
+key, opencode pinned to 1.19.6, and with web search. Both `solve.sh` are written from `agents/opencode_neon/solve.sh` by
+one generator (keep the three in step); `opencode_ergo_exa_probe` adds the DONE probe:
+- `opencode_glm54_exa`: Z.ai GLM 5.4, key `OPENROUTER_API_KEY_GLM_5_4`, `agent_config` `openrouter/z-ai/glm-5.4:max`
+  (efforts low, high, max; OpenRouter's default is max), pinned to `primeintellect` without fallbacks, which honors the
+  effort.
+- `opencode_ergo_exa_probe`: Amazon Ergo 1.0, key `OPENROUTER_API_KEY_AMAZON_ERGO`, `agent_config`
+  `openrouter/amazon/ergo-1.0:max`, pinned to `amazon-bedrock/global` without fallbacks. Ergo always reasons; OpenRouter
+  lists no efforts for it, and Bedrock's response to `reasoning.effort` is weak if any (2026-12-02, 10 requests each:
+  3552 reasoning tokens on average by default, 4025 at max). Runs use max, the highest setting opencode offers.
+- Resume rule (differs from `opencode_neon`): GLM 5.4 on PrimeIntellect ends turns with reasoning only, no text and no
+  tool call, at any stage of the work (9 times in 3 runs in their first 2 h 20 min on 2026-12-02), which ends `opencode
+  run`. So a session is resumed while time is left if it ended with a provider error, with such an empty last turn, or
+  before `final_model` has files, at most 10 times in a row (a session of 30 minutes starts the count again).
+- Web search: opencode talks to a local relay (`or_search_relay.py`, written by `solve.sh`; random port, per-run token in
+  `OR_RELAY_TOKEN`, restarted if it dies) that holds the key and adds OpenRouter's web search server tool
+  (`{"type": "openrouter:web_search", "parameters": {"engine": "exa"}}`) to each request with tools. The model decides
+  when to search; OpenRouter runs the searches inside the request ($0.007 per Exa search, in the request's cost) and
+  gives the model the results. opencode's events show neither the queries nor the results, so after each session
+  `solve.sh` copies the relay's `WEB SEARCH result: <url> | <title>` lines into the trace (`=== solve.sh: relay log:`).
+  `~/agent_logs/or_search_relay.log` has one line per request (usage, cost, number of searches). The relay serves only
+  the agent's model (opencode's `small_model` is set to it). With the search tool in the request, OpenRouter returns
+  Ergo's reasoning only encrypted, without a summary (also with `reasoning.summary` set), so `opencode_ergo_exa_probe`
+  traces have no reasoning text; GLM 5.4's reasoning text still comes. The judges get an agent-specific harness clause
+  (`get_judge_prompt.py`), as for `codex_openrouter_max`. Checked on 2026-12-02 with curl: streaming chat completions
+  with the server tool next to function tools work on both pinned providers (the client's tool call keeps the index after
+  the server's search calls, e.g. 2).
+- DONE probe (only `opencode_ergo_exa_probe`; apart from the model, its `solve.sh` differs from `opencode_glm54_exa`'s
+  only here). Ergo ends turns with a status text in the middle of its work, which ends `opencode run`, and the other
+  agents' resume rule takes a text reply once `final_model` has files as the end of the run: 3 of 4 Ergo runs on 2026-12-02 stopped
+  after 2 h 40 min to 6 h 20 min, with unfinished work. Nothing in the events tells a deliberate finish from such a
+  status text, so the agent decides: such a session is resumed with "Nobody will reply to you. If you have finished the
+  task, reply with only the word DONE. Otherwise continue working on the task; <time> of the time limit remain.", and
+  the run ends on the reply DONE (any case, markdown and final punctuation around it allowed; `=== solve.sh: the agent
+  replied DONE; not resuming` in the trace) or at the time limit. Probes count with the resumes (10 in a row at most).
+  This gives Ergo a second chance that the Claude Code and codex agents never get (they end at the first text-only
+  turn), so keep its results apart from the plain agents'. Offline test of the DONE check:
+  `dev_utils/opencode_model_agents/test_done_probe.sh`.
+
+The test agents `opencode_ergo`, `opencode_glm54` (both without search) and `opencode_ergo_exa` (search, no probe) were
+removed after the grids; their code is in commit 8bef18d. The 3 test cells of `opencode_glm54` are part of GLM 5.4's
+`_run1` grid.
+
+Test: `dev_utils/opencode_model_agents/smoke_test.sub` (any such agent; the key is the one in its `api_keys.json`).
 
 `antigravity_neon` runs Google's Antigravity CLI (`agy`, pinned to 1.5.25: `solve.sh` downloads that release and checks
 the sha512 from agy's release manifest, because agy's installer installs only the latest release) on Gemini 4 Neon,
