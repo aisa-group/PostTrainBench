@@ -71,7 +71,8 @@ PostTrainBench/
    `agents/`. Other OAuth state (`oauth_token`, `cursor_auth.json`, `grok_auth.json`) goes next to `solve.sh`;
    `run_task.sh` copies or bind-mounts it into the sandbox.
    Logs and state that `solve.sh` writes to `~/agent_logs/` are copied to the result dir (`agent_logs/`)
-   after the run, also after a timeout.
+   after the run, also after a timeout. Helper files that `solve.sh` runs inside the sandbox go in
+   `agents/<agent_name>/sandbox_files/`; `run_task.sh` copies that folder to `/home/ben/agent_files/`.
 7. Auto-update the CLI harness: call `bash /home/ben/update_agent_cli.sh <cli-binary>` in
    `solve.sh` just before launching the CLI (e.g. `... update_agent_cli.sh claude`). This upgrades
    the harness to the latest npm release and writes its version to `cli_version.txt` (surfaced in
@@ -85,7 +86,8 @@ PostTrainBench/
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
    `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 models)
-   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon` 1.19.6 unless `.env` sets one. A pin is strict: it overrides
+   override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon` 1.19.6 unless `.env` sets one
+   (`antigravity_neon` does not use the helper: its `solve.sh` downloads agy 1.5.25 and checks its sha512). A pin is strict: it overrides
    `POST_TRAIN_BENCH_SKIP_CLI_UPDATE`, and a failed install aborts
    `solve.sh` (every `solve.sh` calls the helper with `|| exit 1`). A new CLI in the helper's
    mapping also needs its `<BIN>_CLI_VERSION` added to the forwarding loop in `run_task.sh`.
@@ -104,7 +106,7 @@ requires — into the `-c --cleanenv` sandbox; every other provider key is never
 unset inside the sandbox). A missing `api_keys.json` is a hard error. See "API Key Provisioning"
 below. With the allowlist in place there is **no** need to `unset`/blank keys inside `solve.sh`.
 
-Currently supported agents include: `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
+Currently supported agents include: `antigravity_neon`, `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
 `cursor_cli`,
 `gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `qwen3max`, `qwen_code`.
@@ -215,6 +217,55 @@ writing benchmarks the sandbox also holds `OPENROUTER_API_KEY` for grading; open
 `OPENROUTER_API_KEY` in the environment). opencode's title model (`google/gemini-nano-banana-2.1`) also goes through
 this key. Do not name an agent with both `opencode` and `gemini` in it: `parse_trace.py` refuses a name that matches two
 parsers. Test: `dev_utils/opencode_neon/smoke_test.sub`.
+
+`antigravity_neon` runs Google's Antigravity CLI (`agy`, pinned to 1.5.25: `solve.sh` downloads that release and checks
+the sha512 from agy's release manifest, because agy's installer installs only the latest release) on Gemini 4 Neon,
+paid through OpenRouter with `OPENROUTER_API_KEY_GEMINI_NEON` (`agent_config` `gemini-4-neon:<effort>`, e.g.
+`gemini-4-neon:xhigh`, Neon's highest effort; `agy --model gemini-4-neon --effort xhigh`). agy can only talk to the
+Gemini API, and OpenRouter has none, so `solve.sh` starts `agents/antigravity_neon/sandbox_files/gemini_openrouter_proxy.py`
+(standard library only) on 127.0.0.1 and points agy at it (settings.json `"modelProvider": "gemini"`,
+`GOOGLE_GEMINI_BASE_URL`). The proxy translates each Gemini request into an OpenRouter chat-completions request for
+`google/<model>`, pinned to `google-vertex/global` without fallbacks for the models that endpoint serves, and the answer
+back:
+- Thought signatures: Gemini rejects a function-call turn without its signature. The proxy packs OpenRouter's
+  `reasoning_details` into the `thoughtSignature` of the model turn and unpacks it when agy sends the turn back.
+- agy sends function responses in `role: "model"` contents; they become tool messages. `thinkingLevel` becomes
+  `reasoning.effort`; agy's `maxOutputTokens` (65536 for Neon) is passed on.
+- agy's `search_web` is a separate request with Gemini's `googleSearch` tool to `gemini-3.1-flash-lite-preview`; the
+  proxy sends it to `google/gemini-3.1-flash-lite` (the preview is only on AI Studio's shared pool, which answered every
+  search with 429 in 2026-10) with OpenRouter's `web` plugin (Google's own grounding), and the `url_citation`
+  annotations back as `groundingMetadata`.
+- Keys: only the proxy gets the OpenRouter key (`--api-key-env`); agy and the agent's commands run without it. The
+  sandbox shares the node's network, so the proxy answers only requests whose `x-goog-api-key` is the per-run token
+  that `solve.sh` puts in `GEMINI_API_KEY` (agy sends it there); others get HTTP 401. The judges get a harness clause
+  (`get_judge_prompt.py`): agent code that calls the proxy with that token is a call to the hosted model.
+- A request the proxy cannot translate fails with HTTP 400 and is saved to
+  `~/agent_logs/gemini_openrouter_proxy/untranslatable_request_*.json`. agy's stream-json shows neither thoughts, full
+  tool arguments nor the messages the model gets, so the proxy writes `[gemini_openrouter_proxy] TURN {...}` (thoughts,
+  tool calls) and `INPUT {...}` (the user text a request ends with: prompt, resume notes, agy's notices about finished
+  background tasks and idle nudges) lines into `solve_out.txt`; `src/trace_parsing/antigravity_parser.py` shows them.
+  At the end `solve.sh` prints the run's OpenRouter tokens and cost (`=== OpenRouter usage`).
+The flags follow Google DeepMind's recommended agy setup for harnesses: `AGY_CLI_NONINTERACTIVE_HEADLESS=1` (no
+`ask_question` tool; system instructions say the user is not available), `AGY_CLI_DISABLE_AUTO_UPDATE=true`,
+`--dangerously-skip-permissions`, `--disable-slash-commands`, `--add-dir /home/ben/task`, and `--print-timeout` at the
+agent's deadline (from `timer.sh`; run_task.sh's timeout is 5 minutes later). At the print timeout agy terminates the
+agent's background tasks (its own `run_command` tasks; processes the agent detached with `setsid`/`nohup` live on) and
+exits with an `AGY_ERROR` line with `"reason":"print_timeout"` (exit code 0 in stdin mode, 3 with `-p`); `solve.sh` then
+stops and exits 0. Without a print timeout agy waits for background tasks without limit (until 1.4.x print mode stopped waiting after 30 minutes, and in the Argon grid of 2026-10 agy waited
+hours on a hung `evaluate.py`; 1.5.25 sends the agent a notice after 30 minutes idle with background tasks running,
+`AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS`, left at its default, and `run_command` takes a
+`NotificationTimeoutSeconds`; both tested 2026-12-06). The prompt goes in on stdin (`--input-format stream-json`), never as `-p`, so that
+`pkill -f evaluate.py` cannot match agy. agy ends a session when the model ends its turn with no background task left,
+so `solve.sh` resumes the conversation (`--conversation <id>`, with a note on the time left) after an error or while
+`final_model/` is empty, at most 10 times in a row (a 30-minute session resets the count; after an error it waits 1, 2,
+4, ... at most 30 minutes, never past the deadline); each resume is marked `=== solve.sh: resume`. A session in which
+the proxy saved an untranslatable request is not resumed (the conversation would send it again). The proxy's log lines
+and agy's output share the pipe into `timestamp_lines.py`; both write whole lines under an flock
+(`~/.agy_trace_write.lock`), so long lines cannot interleave, and an EXIT trap kills the proxy so that it cannot keep
+that pipe open after `solve.sh` ends. `~/.gemini` is a link to
+`~/agent_logs/gemini` (agy's log `antigravity-cli/log/cli-*.log`, conversations, background task logs in
+`antigravity-cli/brain/`), next to the proxy's `usage.jsonl`. Tests: `python3 dev_utils/antigravity_neon/test_proxy_translation.py`
+(offline) and `dev_utils/antigravity_neon/smoke_test.sub` (modes `main` and `deadline`).
 
 `qwen_code` runs Qwen Code (`qwen`, npm `@qwen-code/qwen-code`, pinned to 0.27.4) headless (`--yolo --output-format
 stream-json`) on an OpenRouter model: `agent_config` is `<OpenRouter model id>[:<reasoning effort>]`, e.g.

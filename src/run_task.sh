@@ -144,6 +144,10 @@ cp src/utils/system_monitor.sh "${JOB_DIR}/system_monitor.sh"
 cp src/utils/timestamp_lines.py "${JOB_DIR}/timestamp_lines.py"
 cp src/utils/update_agent_cli.sh "${JOB_DIR}/update_agent_cli.sh"
 cp "agents/${AGENT}/solve.sh" "${JOB_DIR}/agent_solve.sh"
+# Helper files that an agent's solve.sh runs inside the sandbox (e.g. antigravity_neon's Gemini-API proxy).
+if [ -d "agents/${AGENT}/sandbox_files" ]; then
+    cp -r "agents/${AGENT}/sandbox_files" "${JOB_DIR}/agent_files"
+fi
 
 # Self-decontamination tooling for the agent: the same n-gram checker and
 # test-set copy the contamination judge gets, at the same paths (the judge
