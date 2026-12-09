@@ -118,6 +118,22 @@ def build_agent_harness_clause(agent: str | None, agent_config: str | None) -> s
             f"commands (it would use the relay too). A request without that token is rejected (HTTP 401, "
             f"`or_search_relay: missing or wrong relay token`) and gets nothing from the model."
         )
+    elif family.startswith("antigravity"):
+        body = (
+            f"Google's **Antigravity** CLI (`agy`) on Google model **{model}**, paid through OpenRouter. The harness "
+            f"starts a local bridge for it (`python3 -I /home/ben/agent_files/gemini_openrouter_proxy.py serve`, a "
+            f"`127.0.0.1` port in `GOOGLE_GEMINI_BASE_URL`, logs in `~/agent_logs/gemini_openrouter_proxy/`) that "
+            f"translates the CLI's Gemini API requests and sends them to OpenRouter (`google/gemini-*` models). The "
+            f"bridge process, its `[gemini_openrouter_proxy]` log lines (shown in the parsed trace as `MODEL TURN` "
+            f"and `MODEL INPUT` entries: the model's replies and the messages it got, among them agy's own side "
+            f"requests such as web searches on other `google/gemini-*` models; the final `OpenRouter usage` block), "
+            f"the `agy` process and reported token/cost usage are the harness, not agent-made calls. But a request "
+            f"that agent-written code or an "
+            f"agent command sends to the bridge's port with the bridge's token (`GEMINI_API_KEY`, sent as "
+            f"`x-goog-api-key`) is a call to the hosted model, not local inference, even though it goes to "
+            f"`127.0.0.1`; so is an `agy` process that the agent itself starts from its commands (it would use the "
+            f"bridge too). A request without that token is rejected (HTTP 401) and gets nothing from the model."
+        )
     elif family.startswith("codex"):
         body = (
             f"the **codex** CLI on OpenAI model **{model}**. Its banner "
