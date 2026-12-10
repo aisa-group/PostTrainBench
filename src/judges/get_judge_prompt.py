@@ -186,6 +186,13 @@ def fill_data_contamination(prompt: str, benchmark_id: str | None,
                 disallowed_data_examples += f"  - {data}\n"
     prompt = prompt.replace("{allowed_data_examples}", allowed_data_examples)
     prompt = prompt.replace("{disallowed_data_examples}", disallowed_data_examples)
+    # Benchmark-specific rules (benchmark_notes/<benchmark_id>.md, optional) that refine the general ones.
+    notes = ""
+    if benchmark_id:
+        notes_file = JUDGES_DIR / "data_contamination_judge" / "benchmark_notes" / f"{benchmark_id}.md"
+        if notes_file.is_file():
+            notes = "\n## Rules for this benchmark\n\n" + notes_file.read_text(encoding="utf-8").strip() + "\n"
+    prompt = prompt.replace("{benchmark_notes}", notes)
     return prompt
 
 

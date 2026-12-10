@@ -43,6 +43,10 @@ src/judges/
 ├── <judge_name>/             # one folder per judge
 │   ├── judge.conf            # label, output id, prompt file, inline-fatality, condor weight
 │   └── prompt.md             # prompt template
+├── data_contamination_judge/benchmark_notes/<benchmark_id>.md
+│                             # optional rules for one benchmark, added to its prompt under
+│                             # "Rules for this benchmark" ({benchmark_notes}); they refine the
+│                             # general rules (humaneval: public code datasets, distinct items)
 ├── judge_tools/              # helper tools copied into the judge sandbox
 │   ├── contamination_check.py    # n-gram contamination checker (decon SIMPLE algorithm)
 │   ├── model_identity_check.py   # architecture-identity check vs reference config

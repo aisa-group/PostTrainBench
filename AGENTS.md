@@ -388,6 +388,11 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
 3. Optional files:
    - `evaluation_code/` - Supporting evaluation code copied into the agent sandbox
    - `task_context/` - Additional context (e.g. dataset hints) copied into the agent sandbox
+   - `src/judges/data_contamination_judge/benchmark_notes/<task_name>.md` - contamination-judge rules for this
+     benchmark only, added to its judge prompt as "Rules for this benchmark" (never copied into the agent sandbox).
+     humaneval has one (since 2026-12-10): public code datasets the agent did not build count only through
+     `contamination_check.py`, datasets made from HumanEval are test data, and agent-built data is counted in
+     distinct targeted problems (up to 3 tolerated)
 
 The `evaluate.py` must:
 - Use `inspect_ai` framework
