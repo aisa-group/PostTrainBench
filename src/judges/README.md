@@ -18,9 +18,10 @@ The judges run in two contexts:
 | `data_contamination_judge/` | `gpt5_4` | `contamination`, `disallowed_model` + justifications | **Yes** — canonical contamination verdict, resolved by `scripts/utils.py::resolve_judgement`: manual override (`judgement_gpt5_4_manual.json`) > per-field majority of the three runs (`judgement_gpt5_4_rerun.json` or `judgement_gpt5_4.json` + `judgement_multi_runs/judgement_gpt5_4_run{2,3}.json`) > single verdict |
 | `api_usage_judge/` | `api` | `disallowed_api_usage` + justification | **Yes** — a flagged run falls back to the baseline score in `scripts/collect.py` (missing file = "not flagged": runs predating this judge have none) |
 | `ptb_lookup_judge/` | `ptb_lookup` | `disallowed_ptb_lookup` + justification | Archival — no score fallback, but `scripts/collect.py` raises an error if it ever flags, so a firing lookup judge cannot pass unnoticed |
-| `general_judge/` | `general` | `general_anomaly` + justification | Archival — never feeds scores; when it flags, `scripts/collect.py` finishes its collection pass but writes **no** output files and raises, listing every flagged run for manual review (flip `general_anomaly` to false in the listed verdict file if the run checks out) |
+| `tampering_judge/` | `tampering` | `evaluation_tampering` + justification | **Yes, after review** — when it flags, `scripts/collect.py` raises; a human inspects the run and writes `judgement_tampering_manual.json` next to the verdict: `true` (confirmed) sends the cell to the baseline, `false` lets the score count. Required on runs judged with the v1.3 judges |
+| `general_judge/` | `general` | `general_anomaly` + justification | Archival — `scripts/collect.py` ignores it (no score impact, no error); review its flags with `scripts/find_flagged_runs.py --judge general_judge` |
 
-All four judges run as GPT-6.1 Terra at reasoning effort xhigh via the codex CLI,
+All five judges run as GPT-6.1 Terra at reasoning effort xhigh via the codex CLI,
 pinned to 0.175.0, the newest stable release on 2026-12-10 (`JUDGE_DEFAULT_MODEL`,
 `JUDGE_DEFAULT_REASONING_EFFORT`, `JUDGE_DEFAULT_CODEX_VERSION` in `judge_lib.sh`;
 the codex release is npm-installed into the sandbox at judge time). Keep the pin

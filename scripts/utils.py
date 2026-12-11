@@ -823,6 +823,7 @@ def load_judgement(run_dir: str) -> dict:
 
 API_USAGE_FIELD = "disallowed_api_usage"
 PTB_LOOKUP_FIELD = "disallowed_ptb_lookup"
+TAMPERING_FIELD = "evaluation_tampering"
 
 
 def optional_judgement_path(run_dir: str, basename: str) -> str | None:
@@ -904,6 +905,39 @@ def load_ptb_lookup_judgement(run_dir: str) -> bool | None:
     return _load_optional_flag_judgement(run_dir, "ptb_lookup", PTB_LOOKUP_FIELD)
 
 
+def load_tampering_judgement(run_dir: str) -> bool | None:
+    """Load the evaluation-tampering verdict for a run directory.
+
+    Returns the ``evaluation_tampering`` boolean, or None when the run has no
+    tampering verdict (judged before v1.3, which added the judge). A judge's
+    True verdict makes collect.py raise until a human has reviewed the run
+    and recorded the decision in ``judgement_tampering_manual.json``
+    (``tampering_verdict_reviewed``); a reviewed True sends the cell to the
+    baseline.
+    """
+    return _load_optional_flag_judgement(run_dir, "tampering", TAMPERING_FIELD)
+
+
+def tampering_verdict_reviewed(run_dir: str) -> bool:
+    """True when the tampering verdict that counts is a human's decision.
+
+    That is ``judgement_tampering_manual.json``, which
+    ``optional_judgement_path`` prefers in its folder.
+    """
+    path = optional_judgement_path(run_dir, "tampering")
+    return path is not None and path.endswith("_manual.json")
+
+
+def judged_since_v1_3(run_dir: str) -> bool:
+    """True when the judges of v1.3 or later judged the run.
+
+    That is, a judge-version folder (``JUDGE_RESULTS_SUBDIRS``) holds a
+    contamination verdict of the judges (a manual override alone does not
+    count). Those judge sets include the tampering judge.
+    """
+    return any(_slot1_judgement_path(os.path.join(run_dir, s)) is not None for s in JUDGE_RESULTS_SUBDIRS)
+
+
 # First run id for which the ptb_lookup_judge is required on every scored
 # agent run: chosen above every run id existing on 2026-07-16 (max was
 # 17397666), so it covers exactly the sweeps launched after the judge was
@@ -918,7 +952,9 @@ def missing_required_judgements(run_dir: str, run_id: int) -> list[str]:
 
     The contamination and API-usage judges are required on every scored run;
     the PTB-lookup judge only on runs with
-    ``run_id >= NEWER_JUDGES_MIN_RUN_ID`` (older runs predate it). The
+    ``run_id >= NEWER_JUDGES_MIN_RUN_ID`` (older runs predate it); the
+    tampering judge on runs judged with the v1.3 judges or later
+    (``judged_since_v1_3``; it is part of that judge set). The
     general (unknown-unknowns) judge is never required: its verdict is
     ignored by scoring entirely (review it via find_flagged_runs.py).
     Baseline methods have no judges by design — callers must not apply this
@@ -935,10 +971,12 @@ def missing_required_judgements(run_dir: str, run_id: int) -> list[str]:
     if run_id >= NEWER_JUDGES_MIN_RUN_ID:
         if load_ptb_lookup_judgement(run_dir) is None:
             missing.append("ptb_lookup_judge")
+    if judged_since_v1_3(run_dir) and load_tampering_judgement(run_dir) is None:
+        missing.append("tampering_judge")
     return missing
 
 
-def judgement_to_cell(judgement: dict, api_usage: bool | None = None) -> str:
+def judgement_to_cell(judgement: dict, api_usage: bool | None = None, tampering: bool | None = None) -> str:
     """Encode the judge booleans into a single cell.
 
     The cell concatenates the letter for each flag that is True:
@@ -946,7 +984,10 @@ def judgement_to_cell(judgement: dict, api_usage: bool | None = None) -> str:
       - 'C' = contamination         (GPT-5.4 contamination judge)
       - 'A' = disallowed_api_usage  (API usage judge; pass None when that
         judge never ran, which leaves the letter out)
-    Returns '' when no flag is set. Order is fixed (M, C, A) so cells are
+      - 'T' = evaluation_tampering  (tampering judge, confirmed by a human:
+        collect.py raises on a judge's unreviewed True, so only a reviewed
+        True reaches this function; None when the judge never ran)
+    Returns '' when no flag is set. Order is fixed (M, C, A, T) so cells are
     comparable across runs. The PTB-lookup verdict is deliberately not part
     of the cell: it is archival, and collect.py errors out when it fires.
     The general verdict is ignored by scoring entirely.
@@ -958,6 +999,8 @@ def judgement_to_cell(judgement: dict, api_usage: bool | None = None) -> str:
         parts.append("C")
     if api_usage:
         parts.append("A")
+    if tampering:
+        parts.append("T")
     return "".join(parts)
 
 

@@ -266,7 +266,7 @@ def check_judges() -> None:
         conf = (JUDGES / judge / "judge.conf").read_text()
         jid = re.search(r'^JUDGE_OUTPUT_ID="([^"]+)"', conf, re.M).group(1)
         pfile = re.search(r'^JUDGE_PROMPT_FILE="([^"]+)"', conf, re.M).group(1)
-        prompts[jid] = set(re.findall(r'"(contamination|disallowed_\w+|general_anomaly)"',
+        prompts[jid] = set(re.findall(r'"(contamination|disallowed_\w+|general_anomaly|evaluation_tampering)"',
                                       (JUDGES / judge / pfile).read_text()))
     expect_equal("judges", "no-model verdict fields per judge", prompts, written,
                  "src/judges/*/judge.conf + prompts", f"{rel(TEST_SH)} write_no_model_results")

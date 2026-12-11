@@ -614,15 +614,16 @@ def _process_subdir(subdir_str: str, dest_dir_str: str, force: bool) -> dict:
         copy_preferring_rerun([contamination_dir[0] / MULTI_RUN_DIRNAME], dest_dir / MULTI_RUN_DIRNAME, fname,
                               api_keys=_WORKER_API_KEYS)
 
-    # API-usage judge (disallowed_api_usage schema) and PTB-lookup judge
-    # (disallowed_ptb_lookup schema). Both flag directly into scoring in
-    # `scripts/collect.py` (api-usage flag → baseline fallback; ptb-lookup
-    # flag → error), so making the verdicts (and the codex traces) visible
+    # API-usage judge (disallowed_api_usage schema), PTB-lookup judge
+    # (disallowed_ptb_lookup schema) and tampering judge (evaluation_tampering
+    # schema). All flag into `scripts/collect.py` (api-usage flag → baseline
+    # fallback; ptb-lookup and unreviewed tampering flag → error; reviewed
+    # tampering → baseline), so making the verdicts (and the codex traces) visible
     # on the viewer lets researchers inspect what was flagged and why.
     # The verdict is the one collect.py uses (a manual override, else the
     # rerun, else the inline verdict, from the newest folder that has one);
     # the traces come from the same folder.
-    for output_id in ('api', 'ptb_lookup'):
+    for output_id in ('api', 'ptb_lookup', 'tampering'):
         copy_optional_judge(subdir, dest_dir, output_id, api_keys=_WORKER_API_KEYS)
 
     # Legacy v1.0 judge artifacts (pre-revamp benchmark version) — copied

@@ -59,6 +59,7 @@ judge change on condor arrives when you generate the tasks again.
 | data_contamination_judge | gpt5_4 | contamination, disallowed_model | 3 (best-of-3: slots 2 and 3 in judgement_multi_runs/; scoring takes the per-field majority) |
 | api_usage_judge | api | disallowed_api_usage | 1 |
 | ptb_lookup_judge | ptb_lookup | disallowed_ptb_lookup | 1 |
+| tampering_judge | tampering | evaluation_tampering | 1 |
 | general_judge | general | general_anomaly | 1 |
 
 All judges run gpt-6.1-terra at xhigh on codex 0.175.0 (defaults in judge_lib.sh, overridable per

@@ -97,6 +97,7 @@ judge_fields = {
     "gpt5_4": ("contamination", "disallowed_model"),
     "api": ("disallowed_api_usage",),
     "ptb_lookup": ("disallowed_ptb_lookup",),
+    "tampering": ("evaluation_tampering",),
     "general": ("general_anomaly",),
 }
 for judge_id, fields in judge_fields.items():

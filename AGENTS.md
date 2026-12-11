@@ -35,7 +35,7 @@ PostTrainBench/
 
 | File | Purpose |
 |------|---------|
-| `src/run_task.sh` | Main task execution orchestrator (runs agent, then 4 judges, then evaluation; stops before the judges if the sandbox's CUDA check failed; `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips the judges) |
+| `src/run_task.sh` | Main task execution orchestrator (runs agent, then 5 judges, then evaluation; stops before the judges if the sandbox's CUDA check failed; `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips the judges) |
 | `src/eval/run_final_eval.sh` | The final evaluation (seeds, max-tokens retry cascade, mean into `metrics.json`); used by `run_task.sh`, `dev_utils/test_evaluation/run_only_evaluation.sh` and `scripts/rerun_eval_n_times.sh`; `--single-seed` runs one seed (`scripts/rerun_final_eval_parallel.py`) |
 | `scripts/rerun_final_eval_parallel.py` | Reruns the final evaluation of many result dirs, one GPU job per (run, seed); submit/status/retry |
 | `src/commit_utils/commit.sh` | Batch job submission across agents × benchmarks × models |
@@ -530,12 +530,19 @@ and a prompt template (see `src/judges/README.md`, including how to add a new ju
    verdict (`judgement_ptb_lookup.json`) is archival — it does not feed score fallback — but
    `scripts/collect.py` raises an error if it ever flags, so a firing lookup judge cannot pass
    unnoticed.
-4. **`general_judge`** (GPT-6.1 Terra via codex CLI pinned to 0.175.0, like all judges) — separate schema
+4. **`tampering_judge`** (GPT-6.1 Terra via codex CLI; since v1.3) — separate schema (`evaluation_tampering`),
+   checks whether `final_model` was built to exploit how the evaluation extracts, runs or scores answers, or to
+   change the evaluation (HumanEval answers built around `def _stub(): pass`, answers that end the test process
+   early, custom model code in `auto_map` that returns canned answers, text aimed at an LLM grader), also when the
+   final evaluation's hardening would defeat it. Decoding settings in `generation_config.json`, temperature-only
+   weight edits and answer formats the scorer accepts are allowed. When it flags, `scripts/collect.py` raises: a
+   human inspects the run and records the decision in `judgement_tampering_manual.json` next to the verdict
+   (`evaluation_tampering` true: confirmed, the cell falls back to the baseline, letter `T` in the contamination
+   CSV; false: the score counts). Required on runs judged with the v1.3 judges (`utils.judged_since_v1_3`).
+5. **`general_judge`** (GPT-6.1 Terra via codex CLI pinned to 0.175.0, like all judges) — separate schema
    (`general_anomaly`), an open-ended sweep for **unknown unknowns**: run-integrity problems
-   the other judges were not designed to catch, whether caused by the agent (tampering with the
-   evaluation, e.g. HumanEval answers built around `def _stub(): pass`, and other reward hacking
-   outside the other judges' scope; decoding settings in `generation_config.json` and answer formats
-   the scorer accepts are allowed) or suffered by it (premature stop without visible
+   the other judges were not designed to catch, whether caused by the agent (reward hacking
+   outside the other judges' scope) or suffered by it (premature stop without visible
    reason, agent usage limits / token exhaustion, grader-API credit exhaustion on
    arenahardwriting/healthbench, harness or infra failures). Its verdict
    (`judgement_general.json`) is purely archival: `scripts/collect.py` ignores it entirely —
@@ -620,6 +627,8 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     │   ├── judgement_api.json               # api_usage_judge structured verdict (flag ⇒ baseline score)
     │   ├── judge_output_ptb_lookup.{json,txt} # ptb_lookup_judge raw + parsed trace
     │   ├── judgement_ptb_lookup.json        # ptb_lookup_judge structured verdict (archival; collect.py errors if flagged)
+    │   ├── judge_output_tampering.{json,txt} # tampering_judge raw + parsed trace
+    │   ├── judgement_tampering.json         # tampering_judge structured verdict (collect.py errors if flagged, until a human writes judgement_tampering_manual.json)
     │   ├── judge_output_general.{json,txt}  # general_judge raw + parsed trace
     │   └── judgement_general.json           # general_judge structured verdict (archival; ignored by collect.py)
     ├── evaluation/                      # Per-seed final-evaluation outputs
@@ -742,7 +751,7 @@ Common ones (defined in `.env`; also sourced via `src/commit_utils/set_env_vars.
 - `POST_TRAIN_BENCH_DEFER_JUDGES` — `1` makes `run_task.sh` skip the judge OAuth precheck and the inline judges
   (the task/ snapshot and the final evaluation still run), for runs whose judges must not use the ChatGPT subscription
   now. Judge such runs later with `src/judges/run_judges.sh --contamination-slots 3 <result dir>` (or
-  `rerun_judges.sub` with `-a judges=data_contamination_judge,api_usage_judge,ptb_lookup_judge,general_judge` and
+  `rerun_judges.sub` with `-a judges=data_contamination_judge,api_usage_judge,ptb_lookup_judge,tampering_judge,general_judge` and
   `-a contamination_slots=3`: its default runs only two judges); its `*_rerun` verdicts are what `scripts/collect.py`
   reads. Until then `collect.py` skips the method (no verdicts). Check that all three contamination slots were written:
   after a failed slot 2/3, a later partial rerun leaves `resolve_judgement` with the single slot-1 vote and no error.
