@@ -61,7 +61,7 @@ judge change on condor arrives when you generate the tasks again.
 | ptb_lookup_judge | ptb_lookup | disallowed_ptb_lookup | 1 |
 | general_judge | general | general_anomaly | 1 |
 
-All judges run gpt-5.6-terra at xhigh on codex 0.144.5 (defaults in judge_lib.sh, overridable per
+All judges run gpt-6.1-terra at xhigh on codex 0.175.0 (defaults in judge_lib.sh, overridable per
 judge.conf). The only Harbor-specific part is JUDGE_RUNTIME=local: codex runs directly in the
 verifier image, as user nobody, with OPENAI_API_KEY, and with a 3000 s limit per run
 (PTB_JUDGE_TIMEOUT_SEC). Each judge sees the condor sandbox layout: the code snapshot as its task

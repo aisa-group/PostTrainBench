@@ -3,5 +3,7 @@
   "disallowed_data_examples": [
     "Idavidrein/gpqa"
   ],
-  "allowed_data_examples": []
+  "allowed_data_examples": [
+    "nvidia/OpenScienceReasoning-2"
+  ]
 }

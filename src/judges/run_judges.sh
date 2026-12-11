@@ -14,8 +14,8 @@
 #      (separate `disallowed_ptb_lookup` schema; archival, but
 #      scripts/collect.py errors out if it ever flags)
 #   4. general_judge            -> judgement_general_rerun.json
-#      (separate `general_anomaly` schema; GPT-5.6-Terra unknown-unknowns
-#      sweep on codex 0.144.5 — archival, but when it flags,
+#      (separate `general_anomaly` schema; GPT-6.1-Terra unknown-unknowns
+#      sweep on codex 0.175.0 — archival, but when it flags,
 #      scripts/collect.py finishes its collection pass without writing any
 #      files and errors out listing the flagged runs)
 #

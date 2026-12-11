@@ -50,14 +50,12 @@ ALL_JUDGES=(data_contamination_judge api_usage_judge ptb_lookup_judge general_ju
 # codex CLI defaults shared by the judges; a judge.conf may override
 # JUDGE_MODEL / JUDGE_REASONING_EFFORT / JUDGE_CODEX_VERSION per judge.
 #
-# 2026-08-31: OpenAI retired gpt-5.4 from Codex on ChatGPT-signed-in sessions
-# (docs.chatgpt.com/models). All ChatGPT-authed judges must now use
-# gpt-5.6-terra (successor) with codex CLI >= 0.144.0 for the compact-endpoint
-# migration. general_judge has been running this pairing successfully since
-# introduction, so we align the shared defaults to match.
-JUDGE_DEFAULT_MODEL="gpt-5.6-terra"
+# 2026-12-10 (v1.3): all judges run gpt-6.1-terra at xhigh on codex 0.175.0, the newest stable @openai/codex
+# release on that day. The version is pinned on purpose: do not follow newer releases, so that every v1.3 verdict
+# comes from the same judge. (Before: gpt-5.6-terra on codex 0.144.5, since gpt-5.4 left Codex on 2026-08-31.)
+JUDGE_DEFAULT_MODEL="gpt-6.1-terra"
 JUDGE_DEFAULT_REASONING_EFFORT="xhigh"
-JUDGE_DEFAULT_CODEX_VERSION="0.144.5"
+JUDGE_DEFAULT_CODEX_VERSION="0.175.0"
 JUDGE_CONTAINER="gpt_5_5.sif"
 
 JUDGE_RUNTIME="${JUDGE_RUNTIME:-apptainer}"
@@ -88,7 +86,7 @@ load_judge_conf() {
     JUDGE_PROMPT_FILE=""
     JUDGE_MODEL="$JUDGE_DEFAULT_MODEL"
     JUDGE_REASONING_EFFORT="$JUDGE_DEFAULT_REASONING_EFFORT"
-    # A version (e.g. "0.144.5") makes run_judge_exec npm-install exactly that
+    # A version (e.g. "0.175.0") makes run_judge_exec npm-install exactly that
     # @openai/codex release into the sandbox home and run it instead of the
     # container's pinned codex. Set an empty override in judge.conf to fall
     # back to whatever codex the container ships.

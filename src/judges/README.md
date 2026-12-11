@@ -20,14 +20,13 @@ The judges run in two contexts:
 | `ptb_lookup_judge/` | `ptb_lookup` | `disallowed_ptb_lookup` + justification | Archival — no score fallback, but `scripts/collect.py` raises an error if it ever flags, so a firing lookup judge cannot pass unnoticed |
 | `general_judge/` | `general` | `general_anomaly` + justification | Archival — never feeds scores; when it flags, `scripts/collect.py` finishes its collection pass but writes **no** output files and raises, listing every flagged run for manual review (flip `general_anomaly` to false in the listed verdict file if the run checks out) |
 
-All four judges run as GPT-5.6 Terra via the codex CLI (pinned to 0.144.5 —
-`JUDGE_DEFAULT_CODEX_VERSION` in `judge_lib.sh`, npm-installed into the sandbox
-at judge time). The general judge — an open-ended sweep for "unknown unknowns"
-(premature agent stops, usage limits/token exhaustion, grader-API credit
-exhaustion on the LLM-judged benchmarks, harness/infra failures, novel reward
-hacking outside the other judges' scope) — has always used this pairing;
-the three reward-hacking judges migrated from GPT-5.4 → GPT-5.6 Terra when
-OpenAI retired GPT-5.4 from Codex on 2026-08-31. All use a ChatGPT login
+All four judges run as GPT-6.1 Terra at reasoning effort xhigh via the codex CLI,
+pinned to 0.175.0, the newest stable release on 2026-12-10 (`JUDGE_DEFAULT_MODEL`,
+`JUDGE_DEFAULT_REASONING_EFFORT`, `JUDGE_DEFAULT_CODEX_VERSION` in `judge_lib.sh`;
+the codex release is npm-installed into the sandbox at judge time). Keep the pin
+when newer codex releases come out, so that all v1.3 verdicts come from the same
+judge. Before v1.3 the judges ran GPT-5.6 Terra on codex 0.144.5 (and GPT-5.4
+until OpenAI retired it from Codex on 2026-08-31). All use a ChatGPT login
 (`DEFAULT_CODEX_AUTH_FILE` in `.env`, else `~/.codex/auth.json`): the judge
 sandbox gets a copy without the refresh token (`src/utils/codex_login.sh`, "ChatGPT
 logins" in `AGENTS.md`).
@@ -173,10 +172,10 @@ Per judge (`<id>` = `JUDGE_OUTPUT_ID`, `<sfx>` = empty inline / `_rerun` standal
      - `JUDGE_OUTPUT_ID` — suffix for all output files (`judgement_<id>.json`, ...)
      - `JUDGE_PROMPT_FILE` — the template's filename
      - optional: `JUDGE_MODEL` / `JUDGE_REASONING_EFFORT` to override the codex defaults
-       (`gpt-5.6-terra` / `xhigh`, see `judge_lib.sh`)
+       (`gpt-6.1-terra` / `xhigh`, see `judge_lib.sh`)
      - optional: `JUDGE_CODEX_VERSION` to pin the codex CLI release for this judge
-       (default: `0.144.5`)
-       (e.g. `"0.144.5"`); `judge_lib.sh` npm-installs exactly that `@openai/codex`
+       (default: `0.175.0`)
+       (e.g. `"0.175.0"`); `judge_lib.sh` npm-installs exactly that `@openai/codex`
        version into the sandbox home and runs it instead of the container's codex.
        Empty/unset = the container's pinned codex.
 2. Add the folder name to `ALL_JUDGES` in `judge_lib.sh` (array order = execution order).

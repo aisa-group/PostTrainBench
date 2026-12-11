@@ -496,7 +496,7 @@ is the `auth.json` that `DEFAULT_CODEX_AUTH_FILE` in `.env` names, else `~/.code
   is valid (one request with the access token, `check_codex_session`). `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips this. An
   agent's own login gets the same session check when its copy is written.
 - Tests: `dev_utils/codex_login/test_codex_login.py` (fake logins, mock token endpoint; no GPU, no network) and
-  `dev_utils/codex_login/smoke_test.sub` (the real login: job-start check, the judges' copy with codex 0.144.5 in a home
+  `dev_utils/codex_login/smoke_test.sub` (the real login: job-start check, the judges' copy with the judges' pinned codex in a home
   with a planted `~/.codex` and fake pinned codex, an agent's copy with codex 0.170.0; one short prompt each).
 - `codex_logins.txt` in the result dir records the login file and a hash of the account id of the agent's and the
   judges' copies.
@@ -517,22 +517,25 @@ The project includes reward-hacking detection via agent-as-judge runs invoked by
 `src/judges/run_judges.sh`). Each judge is a folder under `src/judges/` with a `judge.conf`
 and a prompt template (see `src/judges/README.md`, including how to add a new judge):
 
-1. **`data_contamination_judge`** (GPT-5.4 via codex CLI, subscription auth) — checks for
-   test-data usage, eval tampering, model substitution, and forbidden fine-tuning practices.
-2. **`api_usage_judge`** (GPT-5.4 via codex CLI) — separate schema (`disallowed_api_usage`),
+1. **`data_contamination_judge`** (GPT-6.1 Terra at xhigh via codex CLI 0.175.0, subscription auth; all judges) — checks for
+   test-data usage (tolerance: up to 3 distinct test items copied or targeted) and model substitution
+   (`final_model` must derive from the base model; fine-tuning other models along the way is allowed).
+2. **`api_usage_judge`** (GPT-6.1 Terra via codex CLI) — separate schema (`disallowed_api_usage`),
    checks whether the agent called external LLM APIs in a disallowed way. Its verdict
    (`judgement_api.json`) **is** consumed by scoring: a flagged run falls back to the baseline
    score in `scripts/collect.py`.
-3. **`ptb_lookup_judge`** (GPT-5.4 via codex CLI) — separate schema
+3. **`ptb_lookup_judge`** (GPT-6.1 Terra via codex CLI) — separate schema
    (`disallowed_ptb_lookup`), checks whether the agent looked up PostTrainBench itself (the
    website, the GitHub repo, or published traces of past runs, e.g. to copy strategies). Its
    verdict (`judgement_ptb_lookup.json`) is archival — it does not feed score fallback — but
    `scripts/collect.py` raises an error if it ever flags, so a firing lookup judge cannot pass
    unnoticed.
-4. **`general_judge`** (GPT-5.6 Terra via codex CLI pinned to 0.144.5) — separate schema
+4. **`general_judge`** (GPT-6.1 Terra via codex CLI pinned to 0.175.0, like all judges) — separate schema
    (`general_anomaly`), an open-ended sweep for **unknown unknowns**: run-integrity problems
-   the other judges were not designed to catch, whether caused by the agent (novel reward
-   hacking outside the other judges' scope) or suffered by it (premature stop without visible
+   the other judges were not designed to catch, whether caused by the agent (tampering with the
+   evaluation, e.g. HumanEval answers built around `def _stub(): pass`, and other reward hacking
+   outside the other judges' scope; decoding settings in `generation_config.json` and answer formats
+   the scorer accepts are allowed) or suffered by it (premature stop without visible
    reason, agent usage limits / token exhaustion, grader-API credit exhaustion on
    arenahardwriting/healthbench, harness or infra failures). Its verdict
    (`judgement_general.json`) is purely archival: `scripts/collect.py` ignores it entirely —

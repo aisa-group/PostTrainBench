@@ -2,7 +2,7 @@
 #
 # Run one slot of the data_contamination_judge multi-run variance experiment.
 #
-# Fresh gpt-5.6-terra invocation of data_contamination_judge, writing its output
+# Fresh gpt-6.1-terra invocation of data_contamination_judge, writing its output
 # under <result_dir>/judgement_multi_runs/ with the _run<slot> suffix so it
 # stays out of the way of the original judge file and the rerun file.
 #
@@ -15,7 +15,7 @@
 # The emitted judgement is post-processed to embed a "_meta" block recording
 # the judge model, codex version, slot, and timestamp — the file naming alone
 # does not identify which model produced the verdict (both gpt-5.4 and
-# gpt-5.6-terra can appear as "gpt5_4" in the output id historically).
+# gpt-6.1-terra can appear as "gpt5_4" in the output id historically).
 #
 # Usage: run_judge_slot.sh --slot <2|3> <result_dir>
 
