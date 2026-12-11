@@ -56,6 +56,12 @@ ALL_JUDGES=(data_contamination_judge api_usage_judge ptb_lookup_judge general_ju
 JUDGE_DEFAULT_MODEL="gpt-6.1-terra"
 JUDGE_DEFAULT_REASONING_EFFORT="xhigh"
 JUDGE_DEFAULT_CODEX_VERSION="0.175.0"
+
+# The judges write all their outputs (verdicts, raw and parsed traces, judgement_multi_runs/) into this folder of the
+# result dir, named after the judge version: the run folder stays small, and verdicts of newer judges never mix with
+# older ones. Runs judged before v1.3 have these files at the top level of the result dir. scripts/utils.py
+# (JUDGE_RESULTS_SUBDIRS, judge_dirs) reads this folder first, then the top level; keep the two names in step.
+JUDGE_RESULTS_SUBDIR="judges_v1-3"
 JUDGE_CONTAINER="gpt_5_5.sif"
 
 JUDGE_RUNTIME="${JUDGE_RUNTIME:-apptainer}"
@@ -394,7 +400,7 @@ tag_judgement_meta() {
 #
 # Runs data_contamination_judge and writes its output for one slot of the
 # multi-run best-of-3 experiment:
-#   slot 1 -> <out_dir>/judgement_gpt5_4.json (top level, backwards compat)
+#   slot 1 -> <out_dir>/judgement_gpt5_4.json (top level of <out_dir>, backwards compat)
 #   slot N -> <out_dir>/judgement_multi_runs/judgement_gpt5_4_run<N>.json
 #
 # The emitted judgement is tagged with a _meta block via tag_judgement_meta.

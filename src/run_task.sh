@@ -452,8 +452,10 @@ JUDGE_EXTRA_APPTAINER_ARGS=(
 # Every judge in ALL_JUDGES order, the contamination judge best-of-3
 # (judge_lib.sh::run_all_judges, shared with the Harbor verifier), each run
 # inside the HF cache overlay. Exits only if a judge.conf cannot be loaded.
+# Verdicts and judge traces go to the judges' own folder of the result dir (JUDGE_RESULTS_SUBDIR, judge_lib.sh).
 JUDGE_EXEC_WRAPPER=(with_huggingface_overlay)
-run_all_judges "${JOB_DIR}" "${JOB_TMP}" "${EVAL_DIR}" \
+mkdir -p "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}"
+run_all_judges "${JOB_DIR}" "${JOB_TMP}" "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}" \
     "${EVALUATION_TASK}" "${MODEL_TO_TRAIN}" "${AGENT}" "${AGENT_CONFIG}"
 JUDGES_EXIT=$?
 remove_judge_codex_auth "${JOB_DIR}"

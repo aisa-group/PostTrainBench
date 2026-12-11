@@ -278,6 +278,21 @@ def check_judges() -> None:
         return None
     expect_equal("judges", "MULTI_RUN_DIRNAME", str_const(UTILS_PY, "MULTI_RUN_DIRNAME"),
                  str_const(EXPORTER, "MULTI_RUN_DIRNAME"), rel(UTILS_PY), rel(EXPORTER))
+    # The folder of the result dir the judges write into (test.sh reads it from judge_lib.sh itself)
+    # must be the folder the exporter copies and the newest folder scripts/utils.py reads.
+    subdir = source_judge_lib('"$JUDGE_RESULTS_SUBDIR"')
+    if not subdir:
+        fail("judges", f"{rel(JUDGE_LIB)} defines no JUDGE_RESULTS_SUBDIR")
+    expect_equal("judges", "JUDGE_RESULTS_SUBDIR", subdir, str_const(EXPORTER, "JUDGE_RESULTS_SUBDIR"),
+                 rel(JUDGE_LIB), rel(EXPORTER))
+    reader_dirs = str_const(UTILS_PY, "JUDGE_RESULTS_SUBDIRS")
+    if not reader_dirs or reader_dirs[0] != subdir:
+        fail("judges", f"{rel(UTILS_PY)} JUDGE_RESULTS_SUBDIRS {reader_dirs!r} must start with "
+                       f"{rel(JUDGE_LIB)} JUDGE_RESULTS_SUBDIR {subdir!r} (the folder the judges write into now)")
+    if (not re.search(r'^\s*run_all_judges "\$JUDGE_HOME" "" "\$JUDGE_OUT_DIR"', ts, re.M)
+            or '"$JUDGE_OUT_DIR"' not in shell_function(ts, "write_no_model_results")):
+        fail("judges", f"{rel(TEST_SH)}: run_all_judges and write_no_model_results must write into "
+                       "$JUDGE_OUT_DIR (the JUDGE_RESULTS_SUBDIR folder), as condor does")
 
 
 # ----------------------------------------------------------------- launch

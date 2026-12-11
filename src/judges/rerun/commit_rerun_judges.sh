@@ -18,7 +18,7 @@
 #   --dry-run        Print the result directories that would be submitted, but
 #                    do not actually call condor_submit_bid.
 #   --skip-existing  Per result dir, only rerun the selected judges whose
-#                    judgement_<id>_rerun.json is missing; dirs where every
+#                    $JUDGE_RESULTS_SUBDIR/judgement_<id>_rerun.json (judge_lib.sh) is missing; dirs where every
 #                    selected judge already has one are skipped entirely.
 
 set -e
@@ -100,7 +100,7 @@ while read -r result_dir; do
     if [ -n "$SKIP_EXISTING" ]; then
         RUN_JUDGES=()
         for judge in "${JUDGES[@]}"; do
-            if [ ! -f "$result_dir/judgement_${OUTPUT_ID_BY_JUDGE[$judge]}_rerun.json" ]; then
+            if [ ! -f "$result_dir/$JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID_BY_JUDGE[$judge]}_rerun.json" ]; then
                 RUN_JUDGES+=("$judge")
             fi
         done

@@ -74,7 +74,7 @@ aime2025, 3 for gpqamain, gsm8k and humaneval, 1 for arenahardwriting, healthben
 decode greedily. Each seed goes through the max-tokens retry cascade. The reward is the mean
 accuracy of the seeds that succeeded. The outputs go to /logs/verifier/: metrics.json (the seed
 mean), evaluation/ (per-seed metrics, attempt logs, inspect_logs/), reward.txt, the judge files
-and the traces. If the first seed fails at every stage, there is no metrics.json, and the reward
+(in judges_v1-3/, as in a condor result dir; JUDGE_RESULTS_SUBDIR in judge_lib.sh) and the traces. If the first seed fails at every stage, there is no metrics.json, and the reward
 is the base model's zero-shot score. That is also how scripts/collect.py scores such a run.
 
 If final_model is missing or has no config.json, the verifier skips the judges and the evaluation.

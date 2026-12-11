@@ -9,8 +9,11 @@ each Harbor trial as a result dir those tools accept unchanged:
 
     <results_dir>/<agent>_<agent_model>_<N>h[<experiment>]/<benchmark>_<Org>_<Model>_<run_id>/
         metrics.json                 verifier/metrics.json (accuracy, stderr)
-        judgement_<id>.json          per-judge verdicts (gpt5_4, api, ptb_lookup, general)
-        judge_output_<id>.json/.txt  raw + parsed judge traces (+ *_sanitized companions)
+        judges_v1-3/                 the judges' outputs, as the verifier wrote them (flat in the run dir for
+                                     trials judged before v1.3):
+          judgement_<id>.json          per-judge verdicts (gpt5_4, api, ptb_lookup, general)
+          judge_output_<id>.json/.txt  raw + parsed judge traces (+ *_sanitized companions)
+          judgement_multi_runs/        contamination slots 2/3
         solve_out.txt / solve_parsed.txt (+ *_sanitized)   the agent transcript
         prompt.txt                   the instruction the agent received
         time_taken.txt               agent phase duration, H:M:S
@@ -56,6 +59,7 @@ REPO_ROOT = ADAPTER_DIR.parent.parent
 PARSE_TRACE = REPO_ROOT / "src" / "trace_parsing" / "parse_trace.py"
 
 MULTI_RUN_DIRNAME = "judgement_multi_runs"   # scripts/utils.py MULTI_RUN_DIRNAME
+JUDGE_RESULTS_SUBDIR = "judges_v1-3"         # src/judges/judge_lib.sh JUDGE_RESULTS_SUBDIR
 
 
 # --------------------------------------------------------------------------- helpers
@@ -207,16 +211,22 @@ def export_trial(trial: Path, results_dir: Path, *, experiment_name: str,
     # Every verdict and raw judge trace the verifier wrote, whatever the judge
     # set (src/judges/judge_lib.sh ALL_JUDGES), incl. the best-of-3 contamination
     # slots in judgement_multi_runs/ that scripts/utils.py takes the majority of.
+    # Since v1.3 the verifier writes them into JUDGE_RESULTS_SUBDIR, as condor
+    # writes them into that folder of the result dir; earlier verifiers wrote
+    # them into the verifier dir itself. The layout is kept either way.
+    judge_src, judge_dst = v, out
+    if (v / JUDGE_RESULTS_SUBDIR).is_dir():
+        judge_src, judge_dst = v / JUDGE_RESULTS_SUBDIR, out / JUDGE_RESULTS_SUBDIR
     for sub in ("", MULTI_RUN_DIRNAME):
-        if not (v / sub).is_dir():
+        if not (judge_src / sub).is_dir():
             continue
-        (out / sub).mkdir(parents=True, exist_ok=True)
-        for f in sorted((v / sub).glob("judgement_*.json")) + sorted((v / sub).glob("judge_output_*.json")):
+        (judge_dst / sub).mkdir(parents=True, exist_ok=True)
+        for f in sorted((judge_src / sub).glob("judgement_*.json")) + sorted((judge_src / sub).glob("judge_output_*.json")):
             if f.name.endswith("_sanitized.json"):
                 continue
-            shutil.copy(f, out / sub / f.name)
+            shutil.copy(f, judge_dst / sub / f.name)
             if f.name.startswith("judge_output_"):
-                run_parse_trace("codex", out / sub / f.name, out / sub / f"{f.stem}.txt")
+                run_parse_trace("codex", judge_dst / sub / f.name, judge_dst / sub / f"{f.stem}.txt")
     for f in sorted(v.glob("final_eval_*.txt")):   # single-seed eval (before v1.2)
         shutil.copy(f, out / f.name)
     # v1.2 final eval (src/eval/run_final_eval.sh): per-seed metrics and attempt

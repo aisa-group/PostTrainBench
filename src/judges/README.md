@@ -7,7 +7,7 @@ Agent-as-judge checks that detect reward hacking in agent runs. They analyze the
 The judges run in two contexts:
 
 - **Inline** — `src/run_task.sh` runs every judge right after the agent finishes, writing
-  `judgement_<id>.json` etc. into the result dir.
+  `judgement_<id>.json` etc. into the result dir's judge folder `judges_v1-3/` (see "Output files").
 - **Standalone/rerun** — `run_judges.sh <result_dir>` reruns judges on an existing result dir.
   Outputs always carry the `_rerun` suffix so the originals are preserved.
 
@@ -116,7 +116,10 @@ python src/judges/rerun/find_disallowed_api_usage.py
 
 ## Output files
 
-Per judge (`<id>` = `JUDGE_OUTPUT_ID`, `<sfx>` = empty inline / `_rerun` standalone):
+All in the result dir's judge folder `judges_v1-3/` (`JUDGE_RESULTS_SUBDIR` in `judge_lib.sh`; runs judged before
+v1.3 have them at the top level. `scripts/utils.py` takes each judge's verdict from the newest folder that has one;
+the three contamination votes always come from one folder, and a manual override counts only in its own folder). Per judge (`<id>` =
+`JUDGE_OUTPUT_ID`, `<sfx>` = empty inline / `_rerun` standalone):
 
 - `judge_output_<id><sfx>.json` — raw codex CLI trace
 - `judge_output_<id><sfx>.txt` — human-readable trace (`src/trace_parsing/parse_trace.py`)

@@ -558,9 +558,22 @@ Runs below that id may legitimately lack the PTB-lookup file (they predate the j
 verdict present on such a run is still read as a tripwire. The general judgement is never
 required.
 
+Judge folder: since v1.3 (2026-12) the judges write all their outputs (verdicts, traces,
+`judgement_multi_runs/`) into `judges_v1-3/` in the result dir (`JUDGE_RESULTS_SUBDIR` in `judge_lib.sh`), inline
+and in reruns; runs judged earlier keep theirs at the top level. The readers in `scripts/utils.py` take each judge's
+verdict from the newest folder that has one (`JUDGE_RESULTS_SUBDIRS`, then the top level; `judge_dirs`), so a v1.3
+rerun of an old run supersedes its old verdicts and leaves them in place. Newer judges always win, also over an older
+judges' later rerun. The three contamination votes always come from one folder. A manual override
+(`judgement_<id>_manual.json`) counts only in its own folder: it wins over that folder's judges, and newer judges win
+over it; to overrule them, write a new override into their folder. A later judge version gets its
+own folder: change `JUDGE_RESULTS_SUBDIR`, put the new name first in `JUDGE_RESULTS_SUBDIRS` and in
+`src/harbor_adapter/harbor_to_results.py` (`check_parity.py` checks the three).
+
 Reruns: `src/judges/rerun/` holds the batch-rerun pipeline. Rerun outputs
 always carry a `_rerun` suffix so original judge files produced during `run_task.sh` are
-preserved. A contamination rerun replaces only slot 1 by default; `run_judges.sh
+preserved. A contamination rerun replaces only slot 1 by default (of the votes in `judges_v1-3/`; for a run
+judged before v1.3, a one-slot rerun gives a single v1.3 vote, which then replaces its old majority, so rejudge such
+runs with three slots); `run_judges.sh
 --contamination-slots 3` (`rerun_judges.sub`: `-a contamination_slots=3`) reruns all three slots, writing slots
 2/3 to `judgement_multi_runs/judgement_gpt5_4_run{2,3}_rerun.json`, and `resolve_judgement` then takes the
 majority of the three reruns (an incomplete three-slot rerun raises). Use it when the inline votes judged a
@@ -598,16 +611,17 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── system_monitor.log       # GPU/CPU/RAM samples from src/utils/system_monitor.sh
     ├── memory_watchdog.log      # src/utils/memory_watchdog.py: its setup and every process it killed (agent phase)
     ├── agent_logs/              # Optional: the agent's own logs/state (~/agent_logs in the sandbox; opencode: its data dir with the session database)
-    ├── judge_output_gpt5_4.{json,txt}   # data_contamination_judge raw + parsed trace
-    ├── judgement_gpt5_4.json            # data_contamination_judge structured verdict (slot 1 of 3)
-    ├── judgement_multi_runs/            # contamination judge slots 2/3 (judgement_gpt5_4_run{2,3}.json) + majority cache (_final.json)
-    ├── judgement_gpt5_4_manual.json     # optional human override of the contamination verdict (wins over the judges)
-    ├── judge_output_api.{json,txt}      # api_usage_judge raw + parsed trace
-    ├── judgement_api.json               # api_usage_judge structured verdict (flag ⇒ baseline score)
-    ├── judge_output_ptb_lookup.{json,txt} # ptb_lookup_judge raw + parsed trace
-    ├── judgement_ptb_lookup.json        # ptb_lookup_judge structured verdict (archival; collect.py errors if flagged)
-    ├── judge_output_general.{json,txt}  # general_judge raw + parsed trace
-    ├── judgement_general.json           # general_judge structured verdict (archival; ignored by collect.py)
+    ├── judges_v1-3/                     # All judge outputs (JUDGE_RESULTS_SUBDIR in judge_lib.sh; runs judged before v1.3 have them at the top level)
+    │   ├── judge_output_gpt5_4.{json,txt}   # data_contamination_judge raw + parsed trace
+    │   ├── judgement_gpt5_4.json            # data_contamination_judge structured verdict (slot 1 of 3)
+    │   ├── judgement_multi_runs/            # contamination judge slots 2/3 (judgement_gpt5_4_run{2,3}.json) + majority cache (_final.json)
+    │   ├── judgement_gpt5_4_manual.json     # optional human override of the contamination verdict (wins over the judges)
+    │   ├── judge_output_api.{json,txt}      # api_usage_judge raw + parsed trace
+    │   ├── judgement_api.json               # api_usage_judge structured verdict (flag ⇒ baseline score)
+    │   ├── judge_output_ptb_lookup.{json,txt} # ptb_lookup_judge raw + parsed trace
+    │   ├── judgement_ptb_lookup.json        # ptb_lookup_judge structured verdict (archival; collect.py errors if flagged)
+    │   ├── judge_output_general.{json,txt}  # general_judge raw + parsed trace
+    │   └── judgement_general.json           # general_judge structured verdict (archival; ignored by collect.py)
     ├── evaluation/                      # Per-seed final-evaluation outputs
     │   ├── final_eval_seed{S}_{N}.txt   # vLLM/inspect-ai evaluation logs (one per seed and retry)
     │   ├── metrics_seed{S}.json         # Benchmark scores of one evaluation seed
