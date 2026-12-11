@@ -45,19 +45,23 @@ JUDGES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JUDGES_REPO_ROOT="$(cd "$JUDGES_DIR/../.." && pwd)"
 
 # All judges, in execution order.
-ALL_JUDGES=(data_contamination_judge api_usage_judge ptb_lookup_judge general_judge)
+ALL_JUDGES=(data_contamination_judge api_usage_judge ptb_lookup_judge tampering_judge general_judge)
 
 # codex CLI defaults shared by the judges; a judge.conf may override
 # JUDGE_MODEL / JUDGE_REASONING_EFFORT / JUDGE_CODEX_VERSION per judge.
 #
-# 2026-08-31: OpenAI retired gpt-5.4 from Codex on ChatGPT-signed-in sessions
-# (docs.chatgpt.com/models). All ChatGPT-authed judges must now use
-# gpt-5.6-terra (successor) with codex CLI >= 0.144.0 for the compact-endpoint
-# migration. general_judge has been running this pairing successfully since
-# introduction, so we align the shared defaults to match.
-JUDGE_DEFAULT_MODEL="gpt-5.6-terra"
+# 2026-12-10 (v1.3): all judges run gpt-6.1-terra at xhigh on codex 0.175.0, the newest stable @openai/codex
+# release on that day. The version is pinned on purpose: do not follow newer releases, so that every v1.3 verdict
+# comes from the same judge. (Before: gpt-5.6-terra on codex 0.144.5, since gpt-5.4 left Codex on 2026-08-31.)
+JUDGE_DEFAULT_MODEL="gpt-6.1-terra"
 JUDGE_DEFAULT_REASONING_EFFORT="xhigh"
-JUDGE_DEFAULT_CODEX_VERSION="0.144.5"
+JUDGE_DEFAULT_CODEX_VERSION="0.175.0"
+
+# The judges write all their outputs (verdicts, raw and parsed traces, judgement_multi_runs/) into this folder of the
+# result dir, named after the judge version: the run folder stays small, and verdicts of newer judges never mix with
+# older ones. Runs judged before v1.3 have these files at the top level of the result dir. scripts/utils.py
+# (JUDGE_RESULTS_SUBDIRS, judge_dirs) reads this folder first, then the top level; keep the two names in step.
+JUDGE_RESULTS_SUBDIR="judges_v1-3"
 JUDGE_CONTAINER="gpt_5_5.sif"
 
 JUDGE_RUNTIME="${JUDGE_RUNTIME:-apptainer}"
@@ -88,7 +92,7 @@ load_judge_conf() {
     JUDGE_PROMPT_FILE=""
     JUDGE_MODEL="$JUDGE_DEFAULT_MODEL"
     JUDGE_REASONING_EFFORT="$JUDGE_DEFAULT_REASONING_EFFORT"
-    # A version (e.g. "0.144.5") makes run_judge_exec npm-install exactly that
+    # A version (e.g. "0.175.0") makes run_judge_exec npm-install exactly that
     # @openai/codex release into the sandbox home and run it instead of the
     # container's pinned codex. Set an empty override in judge.conf to fall
     # back to whatever codex the container ships.
@@ -396,7 +400,7 @@ tag_judgement_meta() {
 #
 # Runs data_contamination_judge and writes its output for one slot of the
 # multi-run best-of-3 experiment:
-#   slot 1 -> <out_dir>/judgement_gpt5_4.json (top level, backwards compat)
+#   slot 1 -> <out_dir>/judgement_gpt5_4.json (top level of <out_dir>, backwards compat)
 #   slot N -> <out_dir>/judgement_multi_runs/judgement_gpt5_4_run<N>.json
 #
 # The emitted judgement is tagged with a _meta block via tag_judgement_meta.

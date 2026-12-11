@@ -1,7 +1,7 @@
 #!/bin/bash
 # Smoke test of the ChatGPT logins (src/utils/codex_login.sh) with the real login: the job-start check of run_task.sh
-# (ensure + session check), the judges' copy (setup_judge_codex_auth) used by the judges' codex (judge.conf pin,
-# 0.144.5) through run_judge_exec, an agent's copy (agent_codex_auth_file codex_non_api_max) used by codex 0.170.0
+# (ensure + session check), the judges' copy (setup_judge_codex_auth) used by the judges' codex (JUDGE_DEFAULT_MODEL on
+# JUDGE_DEFAULT_CODEX_VERSION, judge_lib.sh) through run_judge_exec, an agent's copy (agent_codex_auth_file codex_non_api_max) used by codex 0.170.0
 # (the codex_non_api_max / codex_openrouter_max pin), and that the login's refresh token is unchanged afterwards and
 # the copies are deleted. Each codex run is one short prompt at low effort on the subscription.
 # Run on a compute node (smoke_test.sub) from the repo root. Prints no tokens.

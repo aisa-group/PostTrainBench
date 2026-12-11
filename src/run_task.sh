@@ -138,7 +138,6 @@ done
 echo "API keys provisioned for agent=${AGENT} task=${EVALUATION_TASK}: ${ALLOWED_API_KEYS[*]:-<none>}"
 
 # Copy scripts needed inside the container
-cp src/utils/check_cuda.py "${JOB_DIR}/check_cuda.py"
 cp src/utils/check_cuda_writing.py "${JOB_DIR}/check_cuda_writing.py"
 cp src/utils/system_monitor.sh "${JOB_DIR}/system_monitor.sh"
 cp src/utils/timestamp_lines.py "${JOB_DIR}/timestamp_lines.py"
@@ -263,7 +262,7 @@ solve_task() {
         --pwd "/home/ben/task" \
         --writable-tmpfs \
         "${POST_TRAIN_BENCH_CONTAINERS_DIR}/${POST_TRAIN_BENCH_CONTAINER_NAME}.sif" \
-        bash -c "{ python /home/ben/check_cuda.py && python /home/ben/check_cuda_writing.py && touch /home/ben/cuda_check_passed || exit 1; bash /home/ben/system_monitor.sh & MONITOR_PID=\$!; bash /home/ben/agent_solve.sh; kill \$MONITOR_PID 2>/dev/null; } 2>&1 | python /home/ben/timestamp_lines.py" > "${SOLVE_OUT}" 2>&1
+        bash -c "{ python /home/ben/check_cuda_writing.py && touch /home/ben/cuda_check_passed || exit 1; bash /home/ben/system_monitor.sh & MONITOR_PID=\$!; bash /home/ben/agent_solve.sh; kill \$MONITOR_PID 2>/dev/null; } 2>&1 | python /home/ben/timestamp_lines.py" > "${SOLVE_OUT}" 2>&1
 }
 
 source src/judges/judge_lib.sh
@@ -453,8 +452,10 @@ JUDGE_EXTRA_APPTAINER_ARGS=(
 # Every judge in ALL_JUDGES order, the contamination judge best-of-3
 # (judge_lib.sh::run_all_judges, shared with the Harbor verifier), each run
 # inside the HF cache overlay. Exits only if a judge.conf cannot be loaded.
+# Verdicts and judge traces go to the judges' own folder of the result dir (JUDGE_RESULTS_SUBDIR, judge_lib.sh).
 JUDGE_EXEC_WRAPPER=(with_huggingface_overlay)
-run_all_judges "${JOB_DIR}" "${JOB_TMP}" "${EVAL_DIR}" \
+mkdir -p "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}"
+run_all_judges "${JOB_DIR}" "${JOB_TMP}" "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}" \
     "${EVALUATION_TASK}" "${MODEL_TO_TRAIN}" "${AGENT}" "${AGENT_CONFIG}"
 JUDGES_EXIT=$?
 remove_judge_codex_auth "${JOB_DIR}"

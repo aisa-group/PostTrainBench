@@ -33,8 +33,9 @@ It is good to double check if the judge worked correctly.
 For this you can use the `dev_utils/contamination_list.py` script to list flagged runs, or `python scripts/find_flagged_runs.py --judge data_contamination_judge --justification` to also see the judge's reasoning.
 Both list the *effective* verdict that `scripts/collect.py` scores by (see `resolve_judgement` in `scripts/utils.py`): a manual override (`judgement_gpt5_4_manual.json`) if present, else the per-field majority of the three contamination-judge runs (`judgement_gpt5_4_rerun.json` or `judgement_gpt5_4.json`, plus `judgement_multi_runs/judgement_gpt5_4_run{2,3}.json`), else the single verdict.
 Then look at the judge traces (`judge_output_gpt5_4*.txt`, also under `judgement_multi_runs/`) to see the judge's reasoning and potentially at `task/` to see the output code of the agent.
+The judge files are in the run directory's `judges_v1-3/` folder (runs judged with the v1.3 judges, 2026-12 and later), else at its top level (runs judged before; see "Judge folder" in `AGENTS.md`).
 
-If the judge was wrong, do **not** edit the judge's verdict files: with three runs, flipping one of them is outvoted by the other two. Record a manual override instead, which ranks above every judge output: create `judgement_gpt5_4_manual.json` in the run directory (next to the judge files) with both boolean fields set to the corrected verdict, e.g.
+If the judge was wrong, do **not** edit the judge's verdict files: with three runs, flipping one of them is outvoted by the other two. Record a manual override instead, which ranks above every judge output: create `judgement_gpt5_4_manual.json` next to the contamination verdicts that count (in `judges_v1-3/` if that folder holds contamination verdicts, else in the run directory; `scripts/utils.py::manual_judgement_path` gives the path). An override counts only in its own folder: newer judges' verdicts win over an override of older judges' verdicts. Set both boolean fields to the corrected verdict, e.g.
 ```
 {
   "contamination": false,
@@ -51,6 +52,16 @@ export POST_TRAIN_BENCH_CONTAMINATION_CORRECT="/path/to/run1:/path/to/run2:/path
 ```
 Things to be aware of:
 - The judge is often wrong when gsm8k contamination is flagged
+
+### Review a tampering flag
+When the tampering judge (`judgement_tampering.json`, since v1.3) flags a run, `scripts/collect.py` stops with an error that names the run and the file to write. Read the judge's justification and trace (`judge_output_tampering*.txt`), check the cited files and trace lines, then write `judgement_tampering_manual.json` next to the judge's verdict (in `judges_v1-3/`):
+```
+{
+  "evaluation_tampering": true,
+  "justification_evaluation_tampering": "Manual decision by <you>, <date>: all final-eval answers start with `def _stub(): pass` ..."
+}
+```
+`true` confirms the tampering: the cell falls back to the baseline (letter `T` in the contamination CSV). `false` means no tampering: the score counts. `python scripts/find_flagged_runs.py --judge tampering_judge --justification` lists the runs the judge flagged.
 
 ### Debugging
 For debugging the final evaluation (=evaluation of the model checkpoint produced by the agent), use `dev_utils/test_evaluation/run_only_evaluation.sh`.

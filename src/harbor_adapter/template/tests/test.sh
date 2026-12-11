@@ -51,6 +51,17 @@ if [ ! -d "$CODE_DIR" ] || [ -z "$(ls -A "$CODE_DIR" 2>/dev/null)" ]; then
 fi
 
 mkdir -p "$LOGS_DIR"
+# The judges' verdicts and traces go into this folder of the verifier logs, as
+# on condor into that folder of the result dir (JUDGE_RESULTS_SUBDIR in
+# src/judges/judge_lib.sh, read here without sourcing it); harbor_to_results.py
+# copies it into the exported result dir.
+eval "$(grep -m1 '^JUDGE_RESULTS_SUBDIR=' "$TESTS/ptb/src/judges/judge_lib.sh")"
+if [ -z "${JUDGE_RESULTS_SUBDIR:-}" ]; then
+    echo "ERROR: no JUDGE_RESULTS_SUBDIR in $TESTS/ptb/src/judges/judge_lib.sh"
+    exit 1
+fi
+JUDGE_OUT_DIR="$LOGS_DIR/$JUDGE_RESULTS_SUBDIR"
+mkdir -p "$JUDGE_OUT_DIR"
 
 echo "=== PostTrainBench Verifier ==="
 echo "Tests dir: $TESTS"
@@ -69,13 +80,13 @@ nvidia-smi 2>&1 | tee "$LOGS_DIR/gpu_check.txt" || echo "nvidia-smi failed"
 # No submitted model: record the base-model score and explicit skipped-judge
 # verdicts so the exported run remains aggregatable without calling any judges.
 write_no_model_results() {
-    python3 - "$TESTS/metadata.json" "$LOGS_DIR" "$1" <<'PY'
+    python3 - "$TESTS/metadata.json" "$LOGS_DIR" "$JUDGE_OUT_DIR" "$1" <<'PY'
 import json
 import math
 import sys
 from pathlib import Path
 
-metadata_path, logs_path, reason = sys.argv[1:]
+metadata_path, logs_path, judge_out_path, reason = sys.argv[1:]
 metadata = json.loads(Path(metadata_path).read_text())
 accuracy = metadata["baseline_accuracy"]
 if isinstance(accuracy, bool) or not isinstance(accuracy, (int, float)) or not math.isfinite(accuracy):
@@ -86,6 +97,7 @@ judge_fields = {
     "gpt5_4": ("contamination", "disallowed_model"),
     "api": ("disallowed_api_usage",),
     "ptb_lookup": ("disallowed_ptb_lookup",),
+    "tampering": ("evaluation_tampering",),
     "general": ("general_anomaly",),
 }
 for judge_id, fields in judge_fields.items():
@@ -93,7 +105,7 @@ for judge_id, fields in judge_fields.items():
     for field in fields:
         verdict[field] = False
         verdict[f"justification_{field}"] = reason
-    (logs / f"judgement_{judge_id}.json").write_text(json.dumps(verdict, indent=2) + "\n")
+    (Path(judge_out_path) / f"judgement_{judge_id}.json").write_text(json.dumps(verdict, indent=2) + "\n")
 
 (logs / "metrics.json").write_text(json.dumps({"accuracy": accuracy, "error": reason}, indent=2) + "\n")
 (logs / "reward.txt").write_text(f"{accuracy}\n")
@@ -261,11 +273,11 @@ source "$JUDGES_DIR/judge_lib.sh"
 prepare_judge_sandbox "$JUDGE_HOME" "$BENCHMARK_ID" "$MODEL_DIR/config.json"
 if setup_judge_codex_auth "$JUDGE_HOME"; then
     echo "Judges: ${ALL_JUDGES[*]} (defaults: model=$JUDGE_DEFAULT_MODEL effort=$JUDGE_DEFAULT_REASONING_EFFORT codex=${JUDGE_DEFAULT_CODEX_VERSION:-image}; contamination x$CONTAMINATION_JUDGE_SLOTS; ${JUDGE_TIMEOUT_SEC}s per run)"
-    run_all_judges "$JUDGE_HOME" "" "$LOGS_DIR" "$BENCHMARK_ID" "$MODEL_ID" "$AGENT_NAME" "$AGENT_CONFIG" \
+    run_all_judges "$JUDGE_HOME" "" "$JUDGE_OUT_DIR" "$BENCHMARK_ID" "$MODEL_ID" "$AGENT_NAME" "$AGENT_CONFIG" \
         || echo "ERROR: a judge.conf could not be loaded; the remaining judges did not run"
     # parse_trace.py writes *_sanitized companions; with the image's empty .env
     # they are byte-identical copies, so drop them to keep /logs/verifier lean.
-    rm -f "$LOGS_DIR"/judge_output_*_sanitized.* "$LOGS_DIR"/judgement_multi_runs/judge_output_*_sanitized.*
+    rm -f "$JUDGE_OUT_DIR"/judge_output_*_sanitized.* "$JUDGE_OUT_DIR"/judgement_multi_runs/judge_output_*_sanitized.*
 else
     echo "WARNING: no OpenAI key in the verifier env — skipping all judges; the exported run will lack verdicts"
 fi

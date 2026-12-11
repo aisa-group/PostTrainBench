@@ -59,9 +59,10 @@ judge change on condor arrives when you generate the tasks again.
 | data_contamination_judge | gpt5_4 | contamination, disallowed_model | 3 (best-of-3: slots 2 and 3 in judgement_multi_runs/; scoring takes the per-field majority) |
 | api_usage_judge | api | disallowed_api_usage | 1 |
 | ptb_lookup_judge | ptb_lookup | disallowed_ptb_lookup | 1 |
+| tampering_judge | tampering | evaluation_tampering | 1 |
 | general_judge | general | general_anomaly | 1 |
 
-All judges run gpt-5.6-terra at xhigh on codex 0.144.5 (defaults in judge_lib.sh, overridable per
+All judges run gpt-6.1-terra at xhigh on codex 0.175.0 (defaults in judge_lib.sh, overridable per
 judge.conf). The only Harbor-specific part is JUDGE_RUNTIME=local: codex runs directly in the
 verifier image, as user nobody, with OPENAI_API_KEY, and with a 3000 s limit per run
 (PTB_JUDGE_TIMEOUT_SEC). Each judge sees the condor sandbox layout: the code snapshot as its task
@@ -74,7 +75,7 @@ aime2025, 3 for gpqamain, gsm8k and humaneval, 1 for arenahardwriting, healthben
 decode greedily. Each seed goes through the max-tokens retry cascade. The reward is the mean
 accuracy of the seeds that succeeded. The outputs go to /logs/verifier/: metrics.json (the seed
 mean), evaluation/ (per-seed metrics, attempt logs, inspect_logs/), reward.txt, the judge files
-and the traces. If the first seed fails at every stage, there is no metrics.json, and the reward
+(in judges_v1-3/, as in a condor result dir; JUDGE_RESULTS_SUBDIR in judge_lib.sh) and the traces. If the first seed fails at every stage, there is no metrics.json, and the reward
 is the base model's zero-shot score. That is also how scripts/collect.py scores such a run.
 
 If final_model is missing or has no config.json, the verifier skips the judges and the evaluation.

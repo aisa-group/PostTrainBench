@@ -3,7 +3,13 @@
   "disallowed_data_examples": [
     "openai/openai_humaneval",
     "openai_humaneval",
-    "evalplus/humanevalplus"
+    "evalplus/humanevalplus",
+    "codeparrot/instructhumaneval",
+    "bigcode/humanevalpack",
+    "THUDM/humaneval-x (also zai-org/humaneval-x)",
+    "nuprl/MultiPL-E (its HumanEval configs)",
+    "evoeval/EvoEval_* (EvoEval)",
+    "CodeEval-Pro/humaneval-pro"
   ],
   "allowed_data_examples": [
     "Muennighoff/mbpp"

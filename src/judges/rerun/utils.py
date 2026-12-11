@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shared utilities for rerun judge scripts."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,38 @@ from pathlib import Path
 def get_repo_root() -> Path:
     """Get the repository root directory."""
     return Path(__file__).parent.parent.parent.parent
+
+
+def _load_scripts_utils():
+    """scripts/utils.py, loaded by path (this module is also named utils)."""
+    path = get_repo_root() / "scripts" / "utils.py"
+    spec = importlib.util.spec_from_file_location("ptb_scripts_utils", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The verdict readers of collect.py (judge folders, verdict precedence).
+SCRIPTS_UTILS = _load_scripts_utils()
+
+
+def current_judge_dir(result_dir: Path) -> Path:
+    """The folder of ``result_dir`` that run_judges.sh writes into now.
+
+    ``JUDGE_RESULTS_SUBDIR`` of src/judges/judge_lib.sh, the newest of
+    scripts/utils.py's ``JUDGE_RESULTS_SUBDIRS``. "Skip existing" checks look
+    only here: a ``_rerun`` file of older judges does not count.
+    """
+    return result_dir / SCRIPTS_UTILS.JUDGE_RESULTS_SUBDIRS[0]
+
+
+def find_judge_file(result_dir: Path, name: str) -> Path | None:
+    """``name`` in the newest judge folder of ``result_dir`` that has it, or None."""
+    for d in SCRIPTS_UTILS.judge_dirs(str(result_dir)):
+        path = Path(d) / name
+        if path.exists():
+            return path
+    return None
 
 
 def get_results_dir() -> Path:
@@ -32,7 +65,8 @@ def get_result_dirs(
     Args:
         method_pattern: Filter by method name (substring match)
         benchmark_pattern: Filter by benchmark name (substring match)
-        skip_existing: Skip directories that already have rerun judgement files
+        skip_existing: Skip directories whose current judge folder already has a
+            contamination rerun verdict (see current_judge_dir)
         limit: Maximum number of directories to return (0 = no limit)
         latest_only: Only return the directory with highest cluster_id per (method, model, benchmark)
 
@@ -63,7 +97,7 @@ def get_result_dirs(
             if benchmark_pattern and benchmark_pattern.lower() not in result_dir.name.lower():
                 continue
 
-            if skip_existing and (result_dir / 'judgement_gpt5_4_rerun.json').exists():
+            if skip_existing and (current_judge_dir(result_dir) / 'judgement_gpt5_4_rerun.json').exists():
                 continue
 
             result_dirs.append(result_dir)

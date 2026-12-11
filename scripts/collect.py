@@ -14,12 +14,18 @@ A method is one directory in the results dir, or several directories that togeth
      utils.resolve_judgement: manual override judgement_gpt5_4_manual.json >
      majority of the three judge runs > judgement_gpt5_4_rerun.json >
      judgement_gpt5_4.json),
-     the API usage judgement (judgement_api_rerun.json if present, else
+     the API usage judgement (utils.optional_judgement_path: a manual
+     judgement_api_manual.json, else judgement_api_rerun.json over
      judgement_api.json; absent for runs predating that judge), the
-     PTB-lookup judgement (same rerun-over-original preference; archival —
-     a True verdict raises instead of affecting scores), and time_taken.txt
+     PTB-lookup judgement (same preference; archival — a True verdict raises
+     instead of affecting scores), the evaluation-tampering judgement (same
+     preference; a judge's True verdict raises until a human has recorded the
+     decision in judgement_tampering_manual.json, whose True then sends the
+     cell to the baseline), and time_taken.txt. Judge files are read
+     from the run's judges_v1-3/ folder, else its top level (runs judged
+     before v1.3; utils.judge_dirs)
   3. Applies baseline fallback for cells flagged by the contamination or
-     API judge, or with no run
+     API judge, with human-confirmed tampering, or with no run
   4. Writes final_{method}.csv, contamination_{method}.csv
 
 Also writes a time_overview.csv summarising average time per method.
@@ -30,7 +36,8 @@ nor a True verdict raises.
 
 Judge coverage: every scored run (metrics.json present) must carry a
 contamination and an API verdict, and — for run ids >=
-NEWER_JUDGES_MIN_RUN_ID (see utils.py) — a PTB-lookup verdict too. A method containing a scored run without a required verdict is NOT
+NEWER_JUDGES_MIN_RUN_ID (see utils.py) — a PTB-lookup verdict too, and runs
+judged with the v1.3 judges or later a tampering verdict. A method containing a scored run without a required verdict is NOT
 aggregated: collect.py warns, writes no CSVs for that method (removing stale
 ones from earlier collects), and continues with the other methods. Rerun the
 missing judges on the listed runs, then re-run collect.py. Unfinished or
@@ -63,6 +70,9 @@ from utils import (
     load_judgement,
     load_api_judgement,
     load_ptb_lookup_judgement,
+    load_tampering_judgement,
+    optional_judgement_path,
+    tampering_verdict_reviewed,
     missing_required_judgements,
     judgement_to_cell,
     load_time_taken,
@@ -170,8 +180,22 @@ def collect_method(
                         f"(disallowed_ptb_lookup=true). Investigate this run "
                         f"before aggregating."
                     )
+                # A tampering flag of the judge stops the aggregation until a
+                # human has reviewed the run (RuntimeError, like the PTB-lookup
+                # tripwire); the reviewed decision then counts: True sends the
+                # cell to the baseline, False lets the score count.
+                tampering = load_tampering_judgement(run_dir)
+                if tampering and not tampering_verdict_reviewed(run_dir):
+                    verdict_dir = os.path.dirname(optional_judgement_path(run_dir, "tampering"))
+                    raise RuntimeError(
+                        f"Tampering judge fired for {run_dir} (evaluation_tampering=true). "
+                        f"Inspect the run, then record the decision in "
+                        f"{os.path.join(verdict_dir, 'judgement_tampering_manual.json')}: "
+                        f"evaluation_tampering true (confirmed: the cell falls back to the baseline) "
+                        f"or false (no tampering: the score counts), with a justification."
+                    )
                 contamination_grid[model][bench] = judgement_to_cell(
-                    judgement, api_usage
+                    judgement, api_usage, tampering
                 )
                 _, seconds = load_time_taken(run_dir)
                 time_total_seconds += seconds

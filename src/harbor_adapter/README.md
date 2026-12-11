@@ -116,7 +116,7 @@ the trial start time in Unix seconds. The exporter parses the traces again on th
 
 | Key | Used by | Needed for |
 |-----|---------|-----------|
-| OPENAI_API_KEY | the four judges (codex CLI); arenahardwriting/healthbench grading; the codex agent | every run |
+| OPENAI_API_KEY | the five judges (codex CLI); arenahardwriting/healthbench grading; the codex agent | every run |
 | the agent's keys, from condor's agents/\<agent\>/api_keys.json | the agent | claude-code: ANTHROPIC_API_KEY (or Claude subscription, below); gemini-cli: GEMINI_API_KEY; opencode: OPENCODE_API_KEY / ZAI_API_KEY / MODEL_API_KEY |
 | HF_TOKEN (read-only) | agent and verifier Hub downloads | every run (checked at launch); gated: google/gemma-3-4b-pt (gemma3-4b tasks), Idavidrein/gpqa (gpqamain) |
 
@@ -185,7 +185,7 @@ differences below are intended; the check allows exactly these.
 | RAM | 128 GB, hard cap | memory_mb = 131072 is a reservation only; `-- --memory guarantee` also caps it |
 | Disk | request_disk = 400G | storage_mb is ignored by Modal; the host disk is effectively unbounded |
 | Agent time | num_hours + 5 min, timer starts at job setup | exactly num_hours, timer starts right before the agent |
-| Verifier time | no limit (eval: 8 h per attempt) | judge runs (6) x 3000 s + 4 h for the eval = 9 h, derived from judge_lib.sh by adapter.py; 2 h per eval attempt (EVAL_ATTEMPT_TIMEOUT_SEC), so a hung attempt leaves time for the retries |
+| Verifier time | no limit (eval: 8 h per attempt) | judge runs (7) x 3000 s + 4 h for the eval = 9 h 50 min, derived from judge_lib.sh by adapter.py; 2 h per eval attempt (EVAL_ATTEMPT_TIMEOUT_SEC), so a hung attempt leaves time for the retries |
 | humaneval answer sandbox | a second apptainer container (with_answer_sandbox.sh) | a namespace jail in the verifier (with_answer_sandbox_local.sh; apptainer cannot run inside Modal's gVisor): same isolation - nobody, no network, own PID namespace, read-only allow-list root with only the image's system dirs; details in the script's header |
 | HF cache | pre-filled HF_HOME overlay | none: the base model downloads inside the agent's budget |
 | Judge auth | ChatGPT subscription auth.json in gpt_5_5.sif | OPENAI_API_KEY, directly in the verifier image (JUDGE_RUNTIME=local) |

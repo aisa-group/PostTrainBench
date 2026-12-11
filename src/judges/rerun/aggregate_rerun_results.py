@@ -13,7 +13,7 @@ import csv
 from collections import defaultdict
 from pathlib import Path
 
-from utils import get_result_dirs, get_trace_file, parse_result_dir, read_judgement
+from utils import find_judge_file, get_result_dirs, get_trace_file, parse_result_dir, read_judgement
 
 
 def _field(judgement: dict | None, key: str):
@@ -50,8 +50,12 @@ def main():
         except ValueError:
             continue
 
-        orig = read_judgement(result_dir / 'judgement_gpt5_4.json')
-        rerun = read_judgement(result_dir / 'judgement_gpt5_4_rerun.json')
+        # Each from the newest judge folder that has it (judges_v1-3/, then the
+        # top level of runs judged before v1.3).
+        orig_path = find_judge_file(result_dir, 'judgement_gpt5_4.json')
+        rerun_path = find_judge_file(result_dir, 'judgement_gpt5_4_rerun.json')
+        orig = read_judgement(orig_path) if orig_path else None
+        rerun = read_judgement(rerun_path) if rerun_path else None
 
         contamination_orig = _field(orig, 'contamination')
         contamination_rerun = _field(rerun, 'contamination')

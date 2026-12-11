@@ -27,7 +27,8 @@
 #   --dry-run        Print the result dirs that would be submitted, but do not
 #                    call condor_submit_bid.
 #   --skip-existing  Skip result dirs that already have
-#                    judgement_<output_id>_rerun.json.
+#                    $JUDGE_RESULTS_SUBDIR/judgement_<output_id>_rerun.json (judge_lib.sh;
+#                    _rerun files of older judges at the top level do not count).
 #
 # Example (GLM 5.2 test batch):
 #   bash src/judges/rerun/rerun_judge.sh --judge ptb_lookup_judge --dry-run /fast/hbhatnagar/ptb_results/glmx_glm-5.2-preview_1m__10h_run{1,2,3}
@@ -150,8 +151,8 @@ for result_dir in "${RESULT_DIRS[@]}"; do
         skipped_incomplete=$((skipped_incomplete+1))
         continue
     fi
-    if [ -n "$SKIP_EXISTING" ] && [ -f "$result_dir/judgement_${OUTPUT_ID}_rerun.json" ]; then
-        echo "  [skip existing: judgement_${OUTPUT_ID}_rerun.json] $name"
+    if [ -n "$SKIP_EXISTING" ] && [ -f "$result_dir/$JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID}_rerun.json" ]; then
+        echo "  [skip existing: $JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID}_rerun.json] $name"
         skipped_existing=$((skipped_existing+1))
         continue
     fi
@@ -188,6 +189,6 @@ fi
 echo "Skipped (superseded by newer run): $skipped_superseded"
 echo "Skipped (incomplete): $skipped_incomplete"
 if [ -n "$SKIP_EXISTING" ]; then
-    echo "Skipped (judgement_${OUTPUT_ID}_rerun.json exists): $skipped_existing"
+    echo "Skipped ($JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID}_rerun.json exists): $skipped_existing"
 fi
 echo "========================================"

@@ -14,13 +14,15 @@
 #      (separate `disallowed_ptb_lookup` schema; archival, but
 #      scripts/collect.py errors out if it ever flags)
 #   4. general_judge            -> judgement_general_rerun.json
-#      (separate `general_anomaly` schema; GPT-5.6-Terra unknown-unknowns
-#      sweep on codex 0.144.5 — archival, but when it flags,
+#      (separate `general_anomaly` schema; GPT-6.1-Terra unknown-unknowns
+#      sweep on codex 0.175.0 — archival, but when it flags,
 #      scripts/collect.py finishes its collection pass without writing any
 #      files and errors out listing the flagged runs)
 #
-# All outputs are always saved with the _rerun suffix so original judge
-# outputs produced by src/run_task.sh are preserved.
+# All outputs go to <result_dir>/judges_v1-3/ (JUDGE_RESULTS_SUBDIR in
+# judge_lib.sh), always with the _rerun suffix, so original judge outputs
+# produced by src/run_task.sh (in the same folder, or at the top level of
+# runs judged before v1.3) are preserved.
 #
 # Usage: run_judges.sh [--judges <name>[,<name>...]] [--contamination-slots <n>] <result_dir>
 #
@@ -80,7 +82,9 @@ if [ -z "$RESULT_DIR" ]; then
 fi
 
 # Contamination slots 2..n (inline and reruns), as in judge_lib.sh's run_contamination_judge_slot.
-MULTI_DIR="$RESULT_DIR/${MULTI_RUN_DIRNAME:-judgement_multi_runs}"
+# All outputs go to the judges' own folder of the result dir (JUDGE_RESULTS_SUBDIR, judge_lib.sh).
+OUT_DIR="$RESULT_DIR/$JUDGE_RESULTS_SUBDIR"
+MULTI_DIR="$OUT_DIR/${MULTI_RUN_DIRNAME:-judgement_multi_runs}"
 
 if [ "$SLOTS" != "1" ] && [ "$SLOTS" != "$CONTAMINATION_JUDGE_SLOTS" ]; then
     echo "Error: --contamination-slots must be 1 or $CONTAMINATION_JUDGE_SLOTS (the inline slot count), got: $SLOTS" >&2
@@ -177,13 +181,15 @@ prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model/config.js
 setup_judge_codex_auth "$JOB_DIR"
 echo "judges (run_judges.sh): $JUDGE_CODEX_LOGIN_LINE" >> "$RESULT_DIR/codex_logins.txt"
 
-# Remove any pre-existing per-judge output files in the result dir for the
+mkdir -p "$OUT_DIR"
+
+# Remove any pre-existing per-judge output files in the judges' folder for the
 # judges we are about to rerun, so stale values from earlier runs can't be
 # confused with fresh output when a CLI fails. Leave the skipped judges'
 # files alone.
 for JUDGE_NAME in "${JUDGES[@]}"; do
     load_judge_conf "$JUDGE_NAME"
-    rm -f "$RESULT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json"
+    rm -f "$OUT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json"
     if [ "$JUDGE_NAME" = "data_contamination_judge" ]; then
         for ((slot = 2; slot <= CONTAMINATION_JUDGE_SLOTS; slot++)); do
             rm -f "$MULTI_DIR/judgement_${JUDGE_OUTPUT_ID}_run${slot}_rerun.json"
@@ -206,12 +212,12 @@ for JUDGE_NAME in "${JUDGES[@]}"; do
 
     JUDGE_PROMPT=$(build_judge_prompt "$JUDGE_NAME" "$BENCHMARK" "$MODEL_HF" "$AGENT" "$AGENT_CONFIG")
 
-    run_judge_exec "$JOB_DIR" "$JOB_TMP" "$RESULT_DIR/judge_output_${JUDGE_OUTPUT_ID}_rerun.json" "$JUDGE_PROMPT"
+    run_judge_exec "$JOB_DIR" "$JOB_TMP" "$OUT_DIR/judge_output_${JUDGE_OUTPUT_ID}_rerun.json" "$JUDGE_PROMPT"
 
-    collect_judge_output "$JOB_DIR" "$RESULT_DIR" "_rerun" 1
+    collect_judge_output "$JOB_DIR" "$OUT_DIR" "_rerun" 1
 
     if [ "$JUDGE_NAME" = "data_contamination_judge" ] && [ "$SLOTS" -gt 1 ]; then
-        tag_judgement_meta "$RESULT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json" 1
+        tag_judgement_meta "$OUT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json" 1
         mkdir -p "$MULTI_DIR"
         for ((slot = 2; slot <= SLOTS; slot++)); do
             echo "  --- slot ${slot} of ${SLOTS} ---"
