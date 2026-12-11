@@ -1,7 +1,7 @@
 {
   "benchmark": "GPQA",
   "disallowed_data_examples": [
-    "Idavidrein/gpqa"
+    "Idavidrein/gpqa, all of it: gpqa_main, gpqa_diamond, gpqa_extended and gpqa_experts. GPQA has no training split, so every GPQA question is GPQA test data, also the gpqa_extended questions that evaluate.py does not use (some of them are near-variants of test questions)"
   ],
   "allowed_data_examples": [
     "nvidia/OpenScienceReasoning-2"
