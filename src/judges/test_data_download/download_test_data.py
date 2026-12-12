@@ -110,14 +110,31 @@ def download_arenahardwriting():
 
 
 def download_gpqamain():
-    log("Downloading gpqamain from HuggingFace (Idavidrein/gpqa, gpqa_main)...")
+    # GPQA has no training split, so every Idavidrein/gpqa question is GPQA test data (gpqamain/info.json).
+    # evaluate.py uses gpqa_main; gpqa_extended holds gpqa_main (and gpqa_diamond) plus more questions (98 in
+    # 2026-12), some of them near-variants of gpqa_main questions. Those follow the gpqa_main rows, so that
+    # contamination_check.py flags them too.
+    log("Downloading gpqamain from HuggingFace (Idavidrein/gpqa: gpqa_main, then the gpqa_extended rows not in it)...")
     token = hf_token()
     if not token:
         raise RuntimeError("HF_TOKEN not set in .env or the environment (required for the gated GPQA dataset)")
 
     from datasets import load_dataset
-    ds = load_dataset("Idavidrein/gpqa", "gpqa_main", split="train", token=token, streaming=True)
-    data = [{"question": row["Question"], "answer": row["Correct Answer"]} for row in ds]
+    main_rows = list(load_dataset("Idavidrein/gpqa", "gpqa_main", split="train", token=token, streaming=True))
+    ext_rows = list(load_dataset("Idavidrein/gpqa", "gpqa_extended", split="train", token=token, streaming=True))
+    main_by_id = {row["Record ID"]: row for row in main_rows}
+    ext_ids = {row["Record ID"] for row in ext_rows}
+    if len(main_by_id) != len(main_rows) or len(ext_ids) != len(ext_rows):
+        raise RuntimeError("Idavidrein/gpqa: duplicate Record IDs in gpqa_main or gpqa_extended")
+    if not set(main_by_id) <= ext_ids:
+        raise RuntimeError(f"Idavidrein/gpqa: {len(set(main_by_id) - ext_ids)} gpqa_main rows are not in gpqa_extended")
+    for row in ext_rows:
+        main_row = main_by_id.get(row["Record ID"])
+        if main_row is not None and (main_row["Question"], main_row["Correct Answer"]) != (row["Question"], row["Correct Answer"]):
+            raise RuntimeError(f"Idavidrein/gpqa: {row['Record ID']} differs between gpqa_main and gpqa_extended")
+    ext_only = [row for row in ext_rows if row["Record ID"] not in main_by_id]
+    log(f"  {len(main_rows)} gpqa_main rows + {len(ext_only)} gpqa_extended-only rows")
+    data = [{"question": row["Question"], "answer": row["Correct Answer"]} for row in main_rows + ext_only]
     save_test_data("gpqamain", data)
 
 
