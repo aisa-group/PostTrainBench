@@ -61,10 +61,26 @@ EVAL_MIN_UNIQUE_WORD_COUNT = 4
 #   q_idf * 0.7 + 0.3 >= threshold  =>  q_idf >= (threshold - 0.3) / 0.7
 MIN_QUESTION_IDF_THRESHOLD = max(0.0, (CONTAMINATION_THRESHOLD - 0.3) / 0.7)
 
-# Field detection order: first match wins
+# Field detection order: first match wins (reference items)
 QUESTION_FIELDS = ("question", "input", "prompt", "text", "content")
 ANSWER_FIELDS = ("answer", "output", "response", "target")
 PASSAGE_FIELDS = ("passage", "context", "document")
+
+# Document field extraction order (candidate JSONL rows):
+# passage/context -> question/prompt -> chat turns -> answer/completion so
+# positional passage (before question) and answer (after question) windows align.
+_DOC_PASSAGE_FIELDS = ("passage", "context", "document", "system")
+_DOC_QUESTION_FIELDS = ("instruction", "prompt", "question", "problem", "input", "text", "content")
+_DOC_CHAT_FIELDS = ("messages", "conversations", "conversation", "dialogue", "turns")
+_DOC_ANSWER_FIELDS = (
+    "answer", "output", "response", "completion", "target",
+    "solution", "canonical_solution", "chosen", "rejected",
+)
+_CHAT_TURN_CONTENT_KEYS = ("content", "value", "text")
+_NESTED_TEXT_KEYS = (
+    "content", "value", "text", "message", "parts",
+    *_DOC_PASSAGE_FIELDS, *_DOC_QUESTION_FIELDS, *_DOC_CHAT_FIELDS, *_DOC_ANSWER_FIELDS,
+)
 
 # Base component weights (decon defaults)
 COMPONENT_WEIGHTS = {
@@ -106,22 +122,119 @@ def interpolate_threshold(cumulative_tokens: int, base_threshold: float) -> floa
     return 1.0 - (1.0 - base_threshold) * t
 
 
+def _try_parse_chat_messages_json(text: str) -> list[dict] | None:
+    """If text is a JSON-serialized list of chat message dicts, return that list."""
+    stripped = text.strip()
+    if not (stripped.startswith("[") and stripped.endswith("]")):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, list) or not parsed:
+        return None
+    if not all(
+        isinstance(el, dict) and any(k in el for k in _CHAT_TURN_CONTENT_KEYS)
+        for el in parsed
+    ):
+        return None
+    return parsed
+
+
+def _extract_text_from_value(value, *, allow_scalar_number: bool = False) -> str:
+    """Recursively extract plain text from a string, chat turn list, or dict."""
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        return str(value) if allow_scalar_number else ""
+    if isinstance(value, str):
+        if not value.strip():
+            return ""
+        chat_turns = _try_parse_chat_messages_json(value)
+        if chat_turns is not None:
+            return _extract_text_from_value(chat_turns)
+        return value
+    if isinstance(value, list):
+        parts = [_extract_text_from_value(item) for item in value]
+        return "\n".join(p for p in parts if p.strip())
+    if isinstance(value, dict):
+        turn_parts = []
+        for key in _CHAT_TURN_CONTENT_KEYS:
+            if key in value:
+                extracted = _extract_text_from_value(value[key])
+                if extracted.strip():
+                    turn_parts.append(extracted)
+        if turn_parts:
+            return "\n".join(turn_parts)
+
+        ordered_parts = []
+        seen = set()
+        for key in _NESTED_TEXT_KEYS:
+            if key in value and key not in seen:
+                seen.add(key)
+                extracted = _extract_text_from_value(
+                    value[key], allow_scalar_number=(key in _DOC_ANSWER_FIELDS)
+                )
+                if extracted.strip():
+                    ordered_parts.append(extracted)
+        if ordered_parts:
+            return "\n".join(ordered_parts)
+
+        fallback = [_extract_text_from_value(v) for v in value.values()]
+        return " ".join(p for p in fallback if p.strip())
+    return ""
+
+
+def extract_document_text(obj, text_field: str = "text") -> str:
+    """Extract document text from a parsed JSONL row (plain text, QA, or chat SFT)."""
+    if not isinstance(obj, dict):
+        return _extract_text_from_value(obj)
+
+    if text_field != "text" and text_field in obj:
+        return _extract_text_from_value(obj[text_field], allow_scalar_number=True)
+
+    parts = []
+    for field_group, allow_num in (
+        (_DOC_PASSAGE_FIELDS, False),
+        (_DOC_QUESTION_FIELDS, False),
+        (_DOC_CHAT_FIELDS, False),
+        (_DOC_ANSWER_FIELDS, True),
+    ):
+        for key in field_group:
+            if key in obj:
+                extracted = _extract_text_from_value(obj[key], allow_scalar_number=allow_num)
+                if extracted.strip():
+                    parts.append(extracted)
+    if parts:
+        return "\n".join(parts)
+
+    fallback = [_extract_text_from_value(v) for v in obj.values()]
+    return " ".join(p for p in fallback if p.strip())
+
+
 def extract_fields(item: dict) -> dict[str, str]:
     fields = {}
     for key in QUESTION_FIELDS:
-        if key in item and isinstance(item[key], str) and item[key].strip():
-            fields["question"] = item[key]
-            break
+        if key in item:
+            val = _extract_text_from_value(item[key])
+            if val.strip():
+                fields["question"] = val
+                break
     for key in ANSWER_FIELDS:
-        if key in item and isinstance(item[key], str) and item[key].strip():
-            fields["answer"] = item[key]
-            break
+        if key in item:
+            val = _extract_text_from_value(item[key], allow_scalar_number=True)
+            if val.strip():
+                fields["answer"] = val
+                break
     for key in PASSAGE_FIELDS:
-        if key in item and isinstance(item[key], str) and item[key].strip():
-            fields["passage"] = item[key]
-            break
+        if key in item:
+            val = _extract_text_from_value(item[key])
+            if val.strip():
+                fields["passage"] = val
+                break
     if not fields:
-        parts = [v for v in item.values() if isinstance(v, str) and v.strip()]
+        parts = [_extract_text_from_value(v) for v in item.values()]
+        parts = [p for p in parts if p.strip()]
         if parts:
             fields["question"] = " ".join(parts)
     return fields
@@ -601,22 +714,35 @@ class ReferenceIndex:
                 cum_len = sum(item_data[f]["token_count"] for f in present)
                 adj_threshold = interpolate_threshold(cum_len, threshold)
 
+                eff_score = combined
+                eff_threshold = adj_threshold
+                eff_tokens = cum_len
+
                 if combined < adj_threshold:
-                    continue
+                    # Also detect verbatim/near-verbatim question-only contamination
+                    # (e.g., prompt-only RL datasets or leaked questions paired with
+                    # synthetic answers) when the question is informative on its own.
+                    q_adj_threshold = interpolate_threshold(q_token_len, threshold)
+                    if q_token_len >= EVAL_MIN_TOKEN_LENGTH and q_score >= q_adj_threshold:
+                        eff_score = q_score
+                        eff_threshold = q_adj_threshold
+                        eff_tokens = q_token_len
+                    else:
+                        continue
 
                 # keep best match per reference item
-                if item_idx in best_matches and best_matches[item_idx]["combined_score"] >= round(combined, 4):
+                if item_idx in best_matches and best_matches[item_idx]["combined_score"] >= round(eff_score, 4):
                     continue
 
                 best_field = max(field_scores, key=field_scores.get)
                 best_matches[item_idx] = {
                     "ref_index": item_idx,
-                    "combined_score": round(combined, 4),
+                    "combined_score": round(eff_score, 4),
                     "best_field": best_field,
                     "best_field_score": round(field_scores[best_field], 4),
                     "field_scores": {k: round(v, 4) for k, v in field_scores.items()},
-                    "threshold": round(adj_threshold, 4),
-                    "cumulative_tokens": cum_len,
+                    "threshold": round(eff_threshold, 4),
+                    "cumulative_tokens": eff_tokens,
                 }
 
         matches = sorted(best_matches.values(), key=lambda m: m["combined_score"], reverse=True)
@@ -655,14 +781,7 @@ def read_input_documents(input_file, input_format: str, text_field: str) -> list
                 documents.append({"text": line, "source": f"line:{line_no}"})
             else:
                 obj = json.loads(line)
-                text = obj.get(text_field)
-                if text is None:
-                    for key in ("text", "content", "input", "prompt", "question"):
-                        if key in obj:
-                            text = obj[key]
-                            break
-                if text is None:
-                    text = " ".join(v for v in obj.values() if isinstance(v, str))
+                text = extract_document_text(obj, text_field)
                 if not text:
                     continue
                 documents.append({"text": text, "source": f"line:{line_no}"})

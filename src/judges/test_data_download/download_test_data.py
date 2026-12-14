@@ -85,6 +85,31 @@ def _iter_jsonl(text: str):
         pos = end
 
 
+def _flatten_prompt_turns(prompt) -> str:
+    """Extract plain turn text from a string or list of chat turn dicts/strings."""
+    if isinstance(prompt, str):
+        return prompt
+    if isinstance(prompt, list):
+        parts = []
+        for turn in prompt:
+            if isinstance(turn, str) and turn.strip():
+                parts.append(turn)
+            elif isinstance(turn, dict):
+                content = turn.get("content", turn.get("value", turn.get("text")))
+                if isinstance(content, str) and content.strip():
+                    parts.append(content)
+                elif isinstance(content, list):
+                    sub = [
+                        p["text"]
+                        for p in content
+                        if isinstance(p, dict) and isinstance(p.get("text"), str) and p["text"].strip()
+                    ]
+                    if sub:
+                        parts.append("\n".join(sub))
+        return "\n".join(parts)
+    return json.dumps(prompt, ensure_ascii=False)
+
+
 def download_arenahardwriting():
     log("Downloading arenahardwriting from GitHub (lmarena/arena-hard-auto)...")
     urls = [
@@ -102,9 +127,7 @@ def download_arenahardwriting():
             if uid in seen_uids:
                 continue
             seen_uids.add(uid)
-            prompt = obj.get("prompt", "")
-            if isinstance(prompt, list):
-                prompt = json.dumps(prompt, ensure_ascii=False)
+            prompt = _flatten_prompt_turns(obj.get("prompt", ""))
             items.append({"question": prompt, "answer": ""})
     save_test_data("arenahardwriting", items)
 
@@ -138,11 +161,9 @@ def _parse_healthbench_jsonl(raw_bytes: bytes) -> list[dict]:
             continue
         obj = json.loads(line)
         prompt = obj.get("prompt", obj.get("conversation", []))
-        prompt_str = json.dumps(prompt, ensure_ascii=False) if not isinstance(prompt, str) else prompt
-        rubrics = obj.get("rubrics", obj.get("criteria", []))
-        rubrics_str = json.dumps(rubrics, ensure_ascii=False) if not isinstance(rubrics, str) else rubrics
+        prompt_str = _flatten_prompt_turns(prompt)
         prompt_id = obj.get("prompt_id", "")
-        items.append({"question": prompt_str, "answer": rubrics_str, "_prompt_id": prompt_id})
+        items.append({"question": prompt_str, "answer": "", "_prompt_id": prompt_id})
     return items
 
 
