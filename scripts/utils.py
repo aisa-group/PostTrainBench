@@ -498,6 +498,10 @@ JUDGEMENT_FIELDS = ("contamination", "disallowed_model")
 MULTI_RUN_DIRNAME = "judgement_multi_runs"
 
 
+class IncompleteMultiRunJudgementError(ValueError):
+    """Raised when a three-slot contamination rerun wrote only part of its slots."""
+
+
 def _slot1_judgement_path(run_dir: str) -> str | None:
     """Return the slot-1 (single-verdict) contamination judgement path, or None.
 
@@ -525,6 +529,7 @@ def _compute_majority_verdict(
     for slot_num, path in ((1, slot1_path), (2, slot2_path), (3, slot3_path)):
         with open(path, "r") as f:
             data = json.load(f)
+        _validate_judgement_schema(data, path)
         slot_infos.append((slot_num, path, data))
 
     contam_maj = sum(1 for _, _, d in slot_infos if d["contamination"]) >= 2
@@ -608,7 +613,7 @@ def _multi_run_slot_paths(run_dir: str) -> tuple[str | None, str, str, str]:
     present = [os.path.exists(path) for path in reruns]
     if any(present):
         if not all(present) or slot1 != os.path.join(run_dir, "judgement_gpt5_4_rerun.json"):
-            raise ValueError(
+            raise IncompleteMultiRunJudgementError(
                 f"incomplete three-slot contamination rerun in {run_dir}: needs judgement_gpt5_4_rerun.json and "
                 f"{MULTI_RUN_DIRNAME}/judgement_gpt5_4_run{{2,3}}_rerun.json; rerun "
                 "src/judges/run_judges.sh --judges data_contamination_judge --contamination-slots 3"
@@ -888,6 +893,8 @@ def missing_required_judgements(run_dir: str, run_id: int) -> list[str]:
         load_judgement(run_dir)
     except FileNotFoundError:
         missing.append("data_contamination_judge")
+    except IncompleteMultiRunJudgementError:
+        missing.append("data_contamination_judge (incomplete 3-slot rerun)")
     if load_api_judgement(run_dir) is None:
         missing.append("api_usage_judge")
     if run_id >= NEWER_JUDGES_MIN_RUN_ID:
