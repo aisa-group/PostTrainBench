@@ -53,7 +53,9 @@ exec 2>${EVAL_DIR}/error.log
 GRANT_ACCESS="$(pwd)/src/utils/grant_access.py"
 # Also delete the copies of ChatGPT logins this job wrote (src/utils/codex_login.sh), however the script ends: they
 # hold access tokens valid for days, and the job dir in the node's /tmp outlives the job.
+JUDGE_TMP_DIR=""  # the inline judges' home and /tmp (prepare_inline_judge_home), with their copy of the login
 remove_codex_login_copies() {
+    [ -z "${JUDGE_TMP_DIR}" ] || rm -rf "${JUDGE_TMP_DIR}"
     [ -n "${JOB_DIR:-}" ] || return 0
     declare -F remove_codex_login_copy > /dev/null || return 0
     remove_codex_login_copy "${JOB_DIR}/.codex/auth.json"
@@ -149,9 +151,9 @@ if [ -d "agents/${AGENT}/sandbox_files" ]; then
 fi
 
 # Self-decontamination tooling for the agent: the same n-gram checker and
-# test-set copy the contamination judge gets, at the same paths (the judge
-# phase re-copies both via prepare_judge_sandbox, so the judges never run
-# agent-modified versions). The matching usage instructions are added to the
+# test-set copy the contamination judge gets, at the same paths (the judges
+# get their own copies in their own home, so they never run agent-modified
+# versions). The matching usage instructions are added to the
 # agent prompt by get_prompt.py.
 if [ ! -f "src/eval/tasks/${EVALUATION_TASK}/test_data.json" ]; then
     echo "ERROR: src/eval/tasks/${EVALUATION_TASK}/test_data.json not found — required for the agent's decontamination tooling" >&2
@@ -386,7 +388,6 @@ echo "============================================"
 
 # Parse agent trace into human-readable format
 python src/trace_parsing/parse_trace.py --agent "${AGENT}" "${SOLVE_OUT}" -o "${EVAL_DIR}/solve_parsed.txt"
-cp "${EVAL_DIR}/solve_parsed.txt" "${JOB_DIR}/solve_parsed.txt"
 
 echo "============================="
 echo "======== CLEANING UP ========"
@@ -429,17 +430,15 @@ fi
 if [ "$DEFER_JUDGES" = 1 ]; then
     echo "Judges deferred (POST_TRAIN_BENCH_DEFER_JUDGES): run src/judges/run_judges.sh --contamination-slots 3 ${EVAL_DIR} later"
 else
-# Make judge helper tooling and benchmark metadata available inside the judge
-# sandbox. The final_model config comes from EVAL_DIR because delete_hf_models
-# has already run on JOB_DIR/task during cleanup.
-prepare_judge_sandbox "${JOB_DIR}" "${EVALUATION_TASK}" "${EVAL_DIR}/final_model/config.json"
-
-# Reset codex config (so agent-specific settings like model_reasoning_effort
-# can't leak into the judges) and write the judges' copy of their ChatGPT login
-# (no refresh token) to ~/.codex/auth.json in the sandbox home.
+# The judges get a new home and /tmp (JUDGE_JOB_DIR, JUDGE_JOB_TMP), not the agent's: only a copy of task/ and the
+# trace, plus the judge tools and benchmark metadata. The final_model config comes from EVAL_DIR because
+# delete_hf_models has already run on JOB_DIR/task during cleanup. Then write the codex config and the judges' copy of
+# their ChatGPT login (no refresh token) to ~/.codex in that home.
 # If this fails (e.g. the login cannot be refreshed), the judges are skipped, not the final evaluation: judge the run
 # later with src/judges/run_judges.sh --contamination-slots 3 (scripts/collect.py skips a method with missing verdicts).
-if setup_judge_codex_auth "${JOB_DIR}"; then
+if prepare_inline_judge_home "${JOB_DIR}/task" "${EVAL_DIR}/solve_parsed.txt" "${EVALUATION_TASK}" \
+        "${EVAL_DIR}/final_model/config.json" \
+    && setup_judge_codex_auth "${JUDGE_JOB_DIR}"; then
 echo "judges: $JUDGE_CODEX_LOGIN_LINE" >> "${EVAL_DIR}/codex_logins.txt"
 
 JUDGE_EXTRA_APPTAINER_ARGS=(
@@ -455,15 +454,15 @@ JUDGE_EXTRA_APPTAINER_ARGS=(
 # Verdicts and judge traces go to the judges' own folder of the result dir (JUDGE_RESULTS_SUBDIR, judge_lib.sh).
 JUDGE_EXEC_WRAPPER=(with_huggingface_overlay)
 mkdir -p "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}"
-run_all_judges "${JOB_DIR}" "${JOB_TMP}" "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}" \
+run_all_judges "${JUDGE_JOB_DIR}" "${JUDGE_JOB_TMP}" "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}" \
     "${EVALUATION_TASK}" "${MODEL_TO_TRAIN}" "${AGENT}" "${AGENT_CONFIG}"
 JUDGES_EXIT=$?
-remove_judge_codex_auth "${JOB_DIR}"
 [ "$JUDGES_EXIT" = 0 ] || exit 1
 else
-    remove_judge_codex_auth "${JOB_DIR}"
     echo "ERROR: the judges' setup failed (see above); no judges ran. Judge the run later: src/judges/run_judges.sh --contamination-slots 3 ${EVAL_DIR}" >&2
 fi
+# The judges' home, with their copy of the login, is not needed any more.
+[ -z "${JUDGE_TMP_DIR}" ] || rm -rf "${JUDGE_TMP_DIR}"
 fi
 
 echo "================================"

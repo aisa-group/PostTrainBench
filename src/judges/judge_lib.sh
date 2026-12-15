@@ -19,8 +19,8 @@
 # Callers source this file and use:
 #   load_judge_conf <judge_name>
 #   prepare_judge_sandbox <job_dir> <benchmark_id> <final_model_config_src>
+#   prepare_inline_judge_home <agent_task_dir> <parsed_trace> <benchmark_id> <final_model_config_src>
 #   setup_judge_codex_auth <job_dir>
-#   remove_judge_codex_auth <job_dir>
 #   build_judge_prompt <judge_name> <benchmark_id> <model_hf> <agent> <agent_config>
 #   run_judge_exec <job_dir> <job_tmp> <output_json> <prompt>
 #   collect_judge_output <job_dir> <out_dir> <name_suffix> <missing_fatal>
@@ -135,7 +135,7 @@ copy_task_for_judge() {
     done
     mkdir -p "$dst"
     ( set -o pipefail
-      tar -C "$src" "${excludes[@]}" -cf - . | tar -C "$dst" -xf - )
+      tar -C "$src" "${excludes[@]}" -cf - . | tar -C "$dst" -xf - ) || return 1
     echo "  copied task/ to $dst ($(du -sh "$dst" 2>/dev/null | cut -f1), excluding weights/optimizer state/caches)"
 }
 
@@ -161,14 +161,32 @@ prepare_judge_sandbox() {
     fi
 }
 
+# prepare_inline_judge_home <agent_task_dir> <parsed_trace> <benchmark_id> <final_model_config_src>
+# Makes a new home and /tmp for the inline judges, as run_judges.sh does for
+# reruns. Only task/ and the trace come from the agent. The judges must never
+# run in the agent's home or /tmp: programs and startup files the agent left
+# there (~/.local/bin/node, ~/.bashrc, ...) would run in the judge sandbox,
+# next to the judges' login. Sets JUDGE_TMP_DIR (the caller deletes it),
+# JUDGE_JOB_DIR and JUDGE_JOB_TMP.
+prepare_inline_judge_home() {
+    local agent_task_dir="$1" parsed_trace="$2" benchmark_id="$3" final_model_config_src="$4"
+
+    JUDGE_TMP_DIR="$(make_judge_tmp_dir)" || return 1
+    JUDGE_JOB_DIR="$JUDGE_TMP_DIR/job_dir"
+    JUDGE_JOB_TMP="$JUDGE_TMP_DIR/tmp"
+    mkdir "$JUDGE_JOB_DIR" "$JUDGE_JOB_TMP" || return 1
+    copy_task_for_judge "$agent_task_dir" "$JUDGE_JOB_DIR/task" || return 1
+    cp "$parsed_trace" "$JUDGE_JOB_DIR/solve_parsed.txt" || return 1
+    prepare_judge_sandbox "$JUDGE_JOB_DIR" "$benchmark_id" "$final_model_config_src"
+}
+
 # setup_judge_codex_auth <job_dir>
-# Resets the sandbox codex config so agent-specific settings (e.g.
-# model_reasoning_effort) can't leak into the judge, and writes the judges'
-# ChatGPT login to <job_dir>/.codex/auth.json: a copy of DEFAULT_CODEX_AUTH_FILE
-# (.env, else ~/.codex/auth.json) without the refresh token, valid for
-# JUDGE_CODEX_LOGIN_HOURS (src/utils/codex_login.sh; the login is refreshed
+# Writes the judges' codex config and their ChatGPT login (auth.json) to
+# <job_dir>/.codex; <job_dir> must be a new judge home. The login is a copy of
+# DEFAULT_CODEX_AUTH_FILE (.env, else ~/.codex/auth.json) without the refresh
+# token, valid for JUDGE_CODEX_LOGIN_HOURS (src/utils/codex_login.sh; the login is refreshed
 # first if needed). Sets JUDGE_CODEX_LOGIN_LINE (login file, account hash, hours
-# left) for the caller's records. Delete the copy with remove_judge_codex_auth.
+# left) for the caller's records. The caller deletes the copy with the judge home.
 setup_judge_codex_auth() {
     local job_dir="$1"
 
@@ -191,14 +209,13 @@ setup_judge_codex_auth() {
     # Sourced here, not at the top: the Harbor verifier (JUDGE_RUNTIME=local) has no src/utils/ next to this file.
     source "$JUDGES_REPO_ROOT/src/utils/codex_login.sh" || return 1
 
-    # Inline judges run in the agent's home. Whatever the agent left at ~/.codex (config, AGENTS.md, a link or a file
-    # in its place) or at ~/.codex-cli-<version> (a codex the pinned install below would take as installed) must not
-    # reach the judges, who get their login there: moved aside, not deleted (a codex agent's sessions stay readable).
-    local old aside=""
+    # The judges' login goes only into a new judge home, never into a home an agent or other judges used before.
+    local old
     for old in "$job_dir/.codex" "$job_dir"/.codex-cli-*; do
-        { [ -e "$old" ] || [ -L "$old" ]; } || continue
-        [ -n "$aside" ] || aside="$(mktemp -d "$job_dir/.agent_codex_moved_aside.XXXXXX")" || return 1
-        mv -- "$old" "$aside/" || return 1
+        if [ -e "$old" ] || [ -L "$old" ]; then
+            echo "ERROR: $old exists: $job_dir is not a new judge home; not writing the judges' login there" >&2
+            return 1
+        fi
     done
     cp -r "$JUDGES_REPO_ROOT/containers/other_home_data/.codex" "$job_dir/" || return 1
     if ! grep -q "forced_login_method" "$job_dir/.codex/config.toml" 2>/dev/null; then
@@ -207,13 +224,6 @@ setup_judge_codex_auth() {
     JUDGE_CODEX_LOGIN_LINE="$(prepare_codex_login "$(default_codex_auth_file)" "$job_dir/.codex/auth.json" \
         "$JUDGE_CODEX_LOGIN_HOURS")" || return 1
     echo "Judge login: $JUDGE_CODEX_LOGIN_LINE"
-}
-
-# remove_judge_codex_auth <job_dir>
-# Deletes the judges' copy of their login (JUDGE_RUNTIME=apptainer; nothing to delete for local).
-remove_judge_codex_auth() {
-    [ "$JUDGE_RUNTIME" = "local" ] && return 0
-    remove_codex_login_copy "$1/.codex/auth.json"
 }
 
 # build_judge_prompt <judge_name> <benchmark_id> <model_hf> <agent> <agent_config>

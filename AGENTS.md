@@ -482,8 +482,10 @@ is the `auth.json` that `DEFAULT_CODEX_AUTH_FILE` in `.env` names, else `~/.code
   has no reason to refresh and could not. An agent can neither break the login nor take the refresh token. The agent's
   copy (valid for its hours + 12, written just before the agent phase) is deleted after the agent phase, the judges'
   (`JUDGE_CODEX_LOGIN_HOURS` in `judge_lib.sh`, 24) after the judges, and both by `run_task.sh`'s EXIT trap.
-- **Inline judges run in the agent's home**, so `setup_judge_codex_auth` first moves the agent's `~/.codex` and
-  `~/.codex-cli-*` (a codex the judges' pinned install would take as installed) into `~/.agent_codex_moved_aside.*`.
+- **Inline judges run in a new home and `/tmp`**, never the agent's (`prepare_inline_judge_home` in `judge_lib.sh`):
+  programs and startup files the agent left in its home (`~/.local/bin/node`, `~/.bashrc`, ...) would otherwise run in
+  the judge sandbox, next to the judges' login. Only `task/` (without weights and caches) and the parsed trace are copied
+  over, as in `run_judges.sh`. `setup_judge_codex_auth` refuses a home that already has a `~/.codex` or `~/.codex-cli-*`.
   If the setup fails (e.g. the login cannot be refreshed), the job skips the judges with an error and still runs the
   final evaluation; judge it later with `run_judges.sh`.
 - **The login itself is changed only on the host**, by `codex_login.py`, when a job starts or the judge phase begins and
@@ -755,9 +757,8 @@ Common ones (defined in `.env`; also sourced via `src/commit_utils/set_env_vars.
   `-a contamination_slots=3`: its default runs only two judges); its `*_rerun` verdicts are what `scripts/collect.py`
   reads. Until then `collect.py` skips the method (no verdicts). Check that all three contamination slots were written:
   after a failed slot 2/3, a later partial rerun leaves `resolve_judgement` with the single slot-1 vote and no error.
-  Deferred judges see less than inline ones: only the `task/` snapshot and the trace, not the agent's home, its `/tmp`
-  or the HF cache overlay of the job, so data the agent kept there cannot be opened (agents often train from HF
-  datasets they downloaded during the run, and keep work in `/tmp`). `gate:<absolute path>` decides at the judge
+  Deferred and inline judges see the same files of the agent: only the `task/` snapshot and the trace, not the agent's
+  home, its `/tmp` or the HF datasets it downloaded (inline judges saw its home and `/tmp` until 2026-12-15). `gate:<absolute path>` decides at the judge
   phase instead: inline judges if the file exists then, else deferred (the auth precheck runs at the start). Set it
   in the `.env` of a separate checkout to defer the judges of only the jobs submitted from there.
 - `POST_TRAIN_BENCH_USERS_ACCESS` — colon-separated users (e.g. `brank:hbhatnagar`) who get read/write ACL access to
