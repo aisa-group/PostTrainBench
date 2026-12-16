@@ -37,7 +37,7 @@ if sys.argv[-1] == "absent":
     assert not config.exists()
 else:
     assert (model / "model.safetensors").read_text() == "submitted\n"
-    assert config.samefile(model / "config.json") and config.read_text() == "{}\n"
+    assert config.read_text() == "{}\n"
     try:
         (model / "probe").touch()
     except OSError as err:
@@ -60,9 +60,6 @@ probe_judge "$JUDGE_JOB_DIR" "$JUDGE_JOB_TMP" inline
 # Standalone judges (including individual slots) can get a relative result path.
 cd "$work"
 JUDGE_EXTRA_APPTAINER_ARGS=()
-# This link is valid only inside the judge container.
-mv run/final_model/config.json run/final_model/submitted.json
-ln -s /home/ben/task/final_model/submitted.json run/final_model/config.json
 for mode in rerun absent; do
     mkdir -p "$work/$mode/task" "$work/$mode/tmp"
     model=run/final_model
@@ -71,18 +68,33 @@ for mode in rerun absent; do
     probe_judge "$work/$mode" "$work/$mode/tmp" "$mode"
 done
 
-# A submitted symlink must never redirect either end of the host bind.
-mkdir -p unsafe/task
+# Symlinks in or at final_model must never be bound; judges still run without the bind.
+mkdir -p unsafe_src/task
 ln -s run/final_model linked_model
-if prepare_judge_sandbox unsafe gsm8k linked_model 2>source.log; then
-    echo "FAIL accepted a symlink as the bind source" >&2
-    exit 1
-fi
-grep -q 'refusing a symlink' source.log
-ln -s .. unsafe/task/final_model
-if prepare_judge_sandbox unsafe gsm8k run/final_model 2>target.log; then
-    echo "FAIL accepted a symlink as the mount point" >&2
-    exit 1
-fi
-grep -q 'refusing a symlink' target.log
+prepare_judge_sandbox unsafe_src gsm8k linked_model 2>source.log
+grep -q 'not binding final_model' source.log
+[ "${#JUDGE_MODEL_BIND_ARGS[@]}" -eq 0 ]
+[ ! -e unsafe_src/final_model_config.json ]
+
+mkdir -p model_with_link unsafe_inner/task
+echo '{}' > model_with_link/config.json
+ln -s /etc/hosts model_with_link/extra.bin
+prepare_judge_sandbox unsafe_inner gsm8k model_with_link 2>inner.log
+grep -q 'not binding final_model' inner.log
+[ "${#JUDGE_MODEL_BIND_ARGS[@]}" -eq 0 ]
+[ -f unsafe_inner/final_model_config.json ] && [ ! -L unsafe_inner/final_model_config.json ]
+
+mkdir -p model_with_linked_cfg unsafe_cfg/task
+ln -s /etc/hosts model_with_linked_cfg/config.json
+prepare_judge_sandbox unsafe_cfg gsm8k model_with_linked_cfg 2>cfg.log
+grep -q 'not binding final_model' cfg.log
+[ "${#JUDGE_MODEL_BIND_ARGS[@]}" -eq 0 ]
+[ ! -e unsafe_cfg/final_model_config.json ]
+
+# A symlink at the temp mount point is replaced with a real empty dir, never followed.
+mkdir -p unsafe_tgt/task
+ln -s .. unsafe_tgt/task/final_model
+prepare_judge_sandbox unsafe_tgt gsm8k run/final_model
+[ ! -L unsafe_tgt/task/final_model ] && [ -d unsafe_tgt/task/final_model ]
+[ "${#JUDGE_MODEL_BIND_ARGS[@]}" -gt 0 ]
 echo "PASS symlink checks"

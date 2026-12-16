@@ -98,7 +98,18 @@ Return just the json object in markdown format. Do not include any other text in
 
 API_MAX_RETRY = 5
 API_RETRY_SLEEP = 2
-RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited calls, only with request_options
+RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited calls, when request_options applies
+
+# Default OpenRouter grader model and request settings (matching evaluate.py) so importing
+# evaluation_code.grader directly uses the same reasoning token budget, provider pin and effort.
+DEFAULT_GRADER_MODEL = "openai/gpt-oss-120b"
+DEFAULT_REQUEST_OPTIONS = {
+    "max_tokens": 32768,
+    "extra_body": {
+        "provider": {"order": ["nebius/fp4"], "allow_fallbacks": True},
+        "reasoning": {"effort": "medium"},
+    },
+}
 
 
 def get_client() -> OpenAI:
@@ -160,7 +171,7 @@ def grade_criterion(
     conversation: List[dict],
     model_response: str,
     criterion: "RubricCriterion",
-    grader_model: str = "openai/gpt-oss-120b",
+    grader_model: str = DEFAULT_GRADER_MODEL,
     client: Optional[OpenAI] = None,
     max_retries: int = API_MAX_RETRY,
     request_options: Optional[dict] = None,
@@ -168,11 +179,15 @@ def grade_criterion(
     """Grade a single criterion using LLM-as-judge.
 
     request_options: extra keyword arguments of the chat completion (e.g. max_tokens and an OpenRouter extra_body
-    with provider pinning and reasoning effort). When given, they replace the model-name defaults below, and a
+    with provider pinning and reasoning effort). When omitted for DEFAULT_GRADER_MODEL, DEFAULT_REQUEST_OPTIONS
+    (matching evaluate.py) is used. When request_options applies, it replaces the model-name defaults below, and a
     rate-limited call (HTTP 429) is retried with backoff without using up one of the max_retries attempts.
     """
     if client is None:
         client = get_client()
+
+    if request_options is None and grader_model == DEFAULT_GRADER_MODEL:
+        request_options = DEFAULT_REQUEST_OPTIONS
     
     # Format conversation with model response
     conv_formatted = format_conversation_for_grader(conversation, model_response)
@@ -199,9 +214,9 @@ def grade_criterion(
                         messages=[{"role": "user", "content": grader_prompt}],
                         **request_options,
                     )
-                # gpt-5/o1/o3 models require max_completion_tokens and don't support temperature
-                # They also need higher token limits because they use reasoning tokens internally
-                elif "gpt-5" in grader_model or "o1" in grader_model or "o3" in grader_model:
+                # gpt-5/o1/o3/gpt-oss/deepseek models use reasoning tokens internally and need higher token limits
+                elif ("gpt-5" in grader_model or "o1" in grader_model or "o3" in grader_model
+                      or "gpt-oss" in grader_model or "deepseek" in grader_model):
                     response = client.chat.completions.create(
                         model=grader_model,
                         messages=[{"role": "user", "content": grader_prompt}],
@@ -289,7 +304,7 @@ def grade_example(
     conversation: List[dict],
     model_response: str,
     rubric_criteria: List["RubricCriterion"],
-    grader_model: str = "openai/gpt-oss-120b",
+    grader_model: str = DEFAULT_GRADER_MODEL,
     client: Optional[OpenAI] = None,
     max_workers: int = 1,
     request_options: Optional[dict] = None,
@@ -390,7 +405,7 @@ def _grade_example_with_index(
 def grade_examples_parallel(
     examples: List["HealthBenchExample"],
     responses: List[str],
-    grader_model: str = "openai/gpt-oss-120b",
+    grader_model: str = DEFAULT_GRADER_MODEL,
     example_workers: int = 4,
     criteria_workers: int = 8,
     max_concurrent_requests: int = 50,

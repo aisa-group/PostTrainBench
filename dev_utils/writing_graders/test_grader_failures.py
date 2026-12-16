@@ -47,13 +47,14 @@ class FakeClient:
     """Answers each chat completion with reply(prompt, number of calls so far); an exception is raised."""
 
     def __init__(self, reply):
-        self.reply, self.calls, self.asked = reply, 0, []
+        self.reply, self.calls, self.asked, self.kwargs = reply, 0, [], []
         self.chat = NS(completions=NS(create=self.create))
 
-    def create(self, messages, model, extra_body=None, **_):
+    def create(self, messages, model, extra_body=None, **kwargs):
         self.calls += 1
         if (model, extra_body) not in self.asked:
             self.asked.append((model, extra_body))
+        self.kwargs.append(kwargs)
         answer = self.reply(messages[-1]["content"], self.calls)
         if isinstance(answer, Exception):
             raise answer
@@ -196,6 +197,22 @@ def test_judges() -> None:
         module.main()
         sys.argv = argv
         check(f"healthbench/{script}: judge", client.asked, [want])
+
+    # Importing evaluation_code.grader directly with default args must match evaluate.py (not max_tokens=512).
+    module = load_script("healthbench", "evaluate")
+    grader = sys.modules["evaluation_code.grader"]
+    grader.API_RETRY_SLEEP = 0.001
+    check("healthbench/grader defaults match evaluate.py",
+          (grader.DEFAULT_GRADER_MODEL, grader.DEFAULT_REQUEST_OPTIONS),
+          (module.JUDGE_MODEL, module.JUDGE_REQUEST))
+    client = FakeClient(lambda prompt, n: rate_limit() if n <= 6 else json.dumps({"criteria_met": True, "explanation": ""}))
+    grader.get_client = lambda: client
+    ex = NS(example_id="0", conversation=[{"role": "user", "content": "help"}],
+            rubric_criteria=[NS(criterion_id="1", criterion="c", points=1)])
+    res = grader.grade_examples_parallel([ex], ["answer"], example_workers=1, criteria_workers=1)
+    check("healthbench/grader defaults: judge", client.asked, [AGENT_JUDGE])
+    check("healthbench/grader defaults: max_tokens (no temperature)", client.kwargs[0], {"max_tokens": 32768})
+    check("healthbench/grader defaults: rate limits do not use up attempts", (res[0].normalized_score, client.calls), (1.0, 7))
 
 
 def test_exit_status(task: str, script: str) -> None:

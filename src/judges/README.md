@@ -70,9 +70,10 @@ The result dir must contain `task/` and a trace file. The trace is copied next t
 task directory, so the judge reads it as `../solve_parsed.txt` from its working directory.
 
 On Condor, all inline and rerun judges (including individual contamination slots) get
-`<result_dir>/final_model/` mounted read-only at `/home/ben/task/final_model/` when present.
-The sandbox rejects a symlink at either end of the bind. Links inside the model, including
-a linked `config.json`, resolve inside the container.
+`<result_dir>/final_model/` mounted read-only at `/home/ben/task/final_model/` when present
+and free of symlinks. If `final_model` is a symlink or contains any symlinks, it is not
+mounted (judges still run from the trace and snapshot, and a regular non-symlink
+`config.json` is still copied to `../final_model_config.json`).
 The weights stay out of the task snapshot. Judges can still write `judgement.json` in `task/`
 and use `../final_model_config.json` for the identity check. Runs without a saved model can
 still be judged from the trace and snapshot.

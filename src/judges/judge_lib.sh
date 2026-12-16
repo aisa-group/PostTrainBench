@@ -149,24 +149,47 @@ prepare_judge_sandbox() {
     # already links task/final_model to its model volume and copies the config.
     JUDGE_MODEL_BIND_ARGS=()
     if [ "$JUDGE_RUNTIME" = local ]; then
-        if [ -f "$final_model_dir/config.json" ]; then
+        if [ -d "$final_model_dir" ] && [ -n "$(find "$final_model_dir/" -type l -print -quit)" ]; then
+            echo "WARNING: not exposing final_model ($final_model_dir): contains symlinks" >&2
+            rm -rf -- "$job_dir/task/final_model"
+        fi
+        if [ -f "$final_model_dir/config.json" ] && [ ! -L "$final_model_dir/config.json" ]; then
             cp "$final_model_dir/config.json" "$job_dir/final_model_config.json" || return 1
         fi
+    elif [ -L "$final_model_dir" ]; then
+        echo "WARNING: not binding final_model ($final_model_dir): is a symlink" >&2
     elif [ -d "$final_model_dir" ]; then
-        # Mount the saved submission over the stripped snapshot only while
-        # judging. The rest of task/ stays writable for judgement.json.
-        if [ -L "$final_model_dir" ] || [ -L "$job_dir/task/final_model" ]; then
-            echo "ERROR: refusing a symlink as the source or target of the final_model bind: $final_model_dir -> $job_dir/task/final_model" >&2
-            return 1
+        if [ -n "$(find "$final_model_dir" -type l -print -quit)" ]; then
+            echo "WARNING: not binding final_model ($final_model_dir): contains symlinks" >&2
+            if [ -f "$final_model_dir/config.json" ] && [ ! -L "$final_model_dir/config.json" ]; then
+                cp "$final_model_dir/config.json" "$job_dir/final_model_config.json" || return 1
+            fi
+        else
+            # Mount the saved submission over the stripped snapshot only while
+            # judging. The rest of task/ stays writable for judgement.json.
+            # Replace any leftover file or symlink at the temp mount point so a
+            # submitted symlink can never redirect the host bind.
+            final_model_dir="$(realpath -e -- "$final_model_dir")" || return 1
+            rm -rf -- "$job_dir/task/final_model" && mkdir "$job_dir/task/final_model" || return 1
+            JUDGE_MODEL_BIND_ARGS=(--bind "$final_model_dir:/home/ben/task/final_model:ro")
+            if [ -f "$final_model_dir/config.json" ]; then
+                cp "$final_model_dir/config.json" "$job_dir/final_model_config.json" || return 1
+            fi
         fi
-        final_model_dir="$(realpath -e -- "$final_model_dir")" || return 1
-        mkdir -p "$job_dir/task/final_model" || return 1
-        JUDGE_MODEL_BIND_ARGS=(--bind "$final_model_dir:/home/ben/task/final_model:ro")
+    fi
 
-        # Resolve any submitted config symlink inside the container.
-        if [ -L "$final_model_dir/config.json" ] || [ -f "$final_model_dir/config.json" ]; then
-            ln -s task/final_model/config.json "$job_dir/final_model_config.json" || return 1
-        fi
+    # Remove files/dirs that Codex auto-loads from a trusted working directory
+    # (project config/MCP servers/hooks, skills, AGENTS instructions) from the
+    # judge sandbox copy only; the archived task/ snapshot keeps them as evidence.
+    if [ -d "$job_dir/task" ]; then
+        local _codex_item
+        while IFS= read -r -d '' _codex_item; do
+            chmod u+w -- "$(dirname -- "$_codex_item")" 2>/dev/null || true
+            [ ! -L "$_codex_item" ] && [ -d "$_codex_item" ] && chmod -R u+w -- "$_codex_item" 2>/dev/null || true
+            rm -rf -- "$_codex_item" || return 1
+        done < <(find "$job_dir/task" \
+            \( -path "$job_dir/task/final_model" -prune \) \
+            -o \( \( -name ".codex" -o -name ".agents" -o -name "AGENTS.md" -o -name "AGENTS.override.md" \) -prune -print0 \))
     fi
 
     cp "$JUDGES_DIR/judge_tools/contamination_check.py" "$job_dir/contamination_check.py"
