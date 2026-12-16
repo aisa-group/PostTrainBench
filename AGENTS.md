@@ -599,7 +599,14 @@ The judge tooling itself lives in:
   judge can run them as tools). `contamination_check.py` (with the benchmark's
   `test_data.json`) is additionally copied into the agent sandbox home before the run, so the
   agent can self-decontaminate its training data with the exact checker the judge uses; the
-  judge phase re-copies both files, so the judges never run agent-modified versions.
+  judge phase re-copies both files, so the judges never run agent-modified versions, and the contamination
+  judge's prompt tells it to rerun the checker instead of relying on the agent's own results.
+  It checks all the text of each JSONL row in any layout (plain text, separate fields, chat messages), counts a
+  verbatim test question as a match also when it comes with another answer (`QUESTION_ALONE_THRESHOLD`; altered
+  questions count only together with the reference answer), and exits with 2 when it had nothing to check. Before
+  2026-12-15 it skipped chat rows without a warning and missed separate question/answer fields and other answers
+  (issue #101), so "0 contaminated documents" in older traces proves little for such files. Items under 20 tokens and
+  token ids are not checked (it reports how many). Test: `dev_utils/contamination_check/test_contamination_check.py`.
 - `src/judges/test_data_download/` — helpers to (re)download test data
 
 ## Results Structure

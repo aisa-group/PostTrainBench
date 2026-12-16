@@ -7,14 +7,26 @@ cluster expansion, field-specific n-gram sizes (question=5, answer=3,
 passage=4), positional answer/passage boundary detection, adaptive weight
 redistribution, and cumulative-length threshold adjustment.
 
+Two differences from decon (2026-12):
+- A verbatim test question counts as a match on its own, also when the document pairs it with another answer or with
+  none. decon's combined score gives the question at most 0.75 of the 0.8 it needs, so it missed these.
+- Each JSONL row is checked with all the text in its values, in any layout: plain text (also with a chat template
+  applied), separate question/answer or prompt/completion fields, chat messages, nested fields, JSON in strings.
+
+What it does not find: a test question that was changed (often a single word is enough in a short question) and comes
+without the reference answer; paraphrases; test items under 20 tokens; token ids. No match is no proof of clean data.
+
+Exit status: 0 no match, 1 at least one match (or a crash, with a traceback), 2 nothing was checked (no text in the
+input, or no reference items).
+
 Usage:
-    python contamination_check_new.py --reference test_data.json --input training.jsonl
+    python contamination_check.py --reference test_data.json --input training.jsonl
 
     # From stdin (JSONL)
-    cat training.jsonl | python contamination_check_new.py --reference test_data.json
+    cat training.jsonl | python contamination_check.py --reference test_data.json
 
     # Plain text input (one document per line)
-    echo "some text" | python contamination_check_new.py --reference test_data.json --input-format text
+    echo "some text" | python contamination_check.py --reference test_data.json --input-format text
 """
 
 import argparse
@@ -33,6 +45,9 @@ QUESTION_NGRAM_SIZE = 5
 ANSWER_NGRAM_SIZE = 3
 PASSAGE_NGRAM_SIZE = 4
 CONTAMINATION_THRESHOLD = 0.8
+# For a match on the question alone. Above CONTAMINATION_THRESHOLD, because altered versions of test problems, which
+# public code datasets contain (e.g. Magicoder-Evol-Instruct has 13 HumanEval problems at 0.8 to 0.91), are not copies.
+QUESTION_ALONE_THRESHOLD = 0.95
 PERFECT_MATCH_DECAY_START = 20   # tokens
 PERFECT_MATCH_DECAY_END = 50     # tokens
 SHORT_ANSWER_TOKEN_THRESHOLD = 3
@@ -50,6 +65,7 @@ TOKENIZER_NAME = "cl100k_base"
 DEFAULT_PUNCTUATION_CHARS = "!'\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~\u201c\u201d\u2018\u2019\u2014"
 _PUNCT_TABLE = str.maketrans({c: ' ' for c in DEFAULT_PUNCTUATION_CHARS})
 _MULTI_WS = re.compile(r'\s+')
+_LONG_WORD = re.compile(r'\S{5000}')  # the tokenizer needs quadratic time for long runs without a space
 
 # Reference preprocessing (decon defaults)
 EVAL_DEDUP = True
@@ -61,10 +77,22 @@ EVAL_MIN_UNIQUE_WORD_COUNT = 4
 #   q_idf * 0.7 + 0.3 >= threshold  =>  q_idf >= (threshold - 0.3) / 0.7
 MIN_QUESTION_IDF_THRESHOLD = max(0.0, (CONTAMINATION_THRESHOLD - 0.3) / 0.7)
 
-# Field detection order: first match wins
+# Field detection order in reference items: first match wins
 QUESTION_FIELDS = ("question", "input", "prompt", "text", "content")
 ANSWER_FIELDS = ("answer", "output", "response", "target")
 PASSAGE_FIELDS = ("passage", "context", "document")
+
+# Order in which a JSONL row's fields are joined into one document. The passage is searched before the question and
+# the answer after it, so the order matters. Fields not listed here are not skipped: they follow, in row order.
+ROW_FIELD_ORDER = (
+    "passage", "context", "document", "system",
+    "instruction", "prompt", "question", "problem", "query", "input", "text", "content",
+    "messages", "conversations", "conversation", "dialogue", "turns",
+    "answer", "output", "response", "completion", "target", "solution", "canonical_solution", "chosen", "rejected",
+)
+CHAT_TEXT_FIELDS = ("content", "value", "text")
+CHAT_ROLE_FIELDS = ("role", "from", "type")
+TOKEN_ID_FIELDS = ("input_ids", "labels", "tokens", "token_ids")
 
 # Base component weights (decon defaults)
 COMPONENT_WEIGHTS = {
@@ -84,7 +112,8 @@ SPACE_TOKEN = _enc.encode(" ")[0]
 
 def clean_text(text: str) -> str:
     """Lowercase, replace punctuation with spaces, collapse whitespace (matching decon)."""
-    return _MULTI_WS.sub(' ', text.lower().translate(_PUNCT_TABLE)).strip()
+    text = _LONG_WORD.sub(lambda run: run.group() + ' ', text.lower().translate(_PUNCT_TABLE))
+    return _MULTI_WS.sub(' ', text).strip()
 
 
 def tokenize(text: str) -> list[int]:
@@ -106,11 +135,69 @@ def interpolate_threshold(cumulative_tokens: int, base_threshold: float) -> floa
     return 1.0 - (1.0 - base_threshold) * t
 
 
-def extract_fields(item: dict) -> dict[str, str]:
+def parse_json_string(text: str) -> dict | list | None:
+    """The JSON object or list in a string, or None if it holds none."""
+    if not text.lstrip().startswith(("[", "{")):
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):  # other text that starts with a bracket; RecursionError: e.g. 1500 x "["
+        return None
+
+
+def chat_turns(text: str) -> list[str] | None:
+    """The turns' texts if the string is a JSON list of chat turns (the questions in healthbench's test_data.json)."""
+    turns = parse_json_string(text)
+    is_chat = isinstance(turns, list) and turns and all(
+        isinstance(turn, dict) and any(key in turn for key in CHAT_TEXT_FIELDS) for turn in turns)
+    return collect_text(turns) if is_chat else None
+
+
+def collect_text(value) -> list[str]:
+    """All text in a JSON value, in document order (see ROW_FIELD_ORDER), at any depth.
+
+    Numbers count only as field values (e.g. "answer": 18), not in lists (e.g. "input_ids"). A chat turn's role is
+    left out.
+    """
+    if isinstance(value, str):
+        nested = parse_json_string(value)
+        texts = [] if nested is None else collect_text(nested)
+        return texts or ([value] if value.strip() else [])
+    if isinstance(value, list):
+        return [text for element in value for text in collect_text(element)]
+    if isinstance(value, dict):
+        is_turn = any(key in value for key in CHAT_TEXT_FIELDS)
+        keys = [key for key in ROW_FIELD_ORDER if key in value]
+        keys += [key for key in value if key not in ROW_FIELD_ORDER]
+        texts = []
+        for key in keys:
+            field = value[key]
+            if is_turn and key in CHAT_ROLE_FIELDS:
+                continue
+            if isinstance(field, (int, float)) and not isinstance(field, bool):
+                texts.append(str(field))
+            else:
+                texts.extend(collect_text(field))
+        return texts
+    return []
+
+
+def holds_unchecked_token_ids(row, text: str) -> bool:
+    """Whether the row's data is token ids: it has a list of them, and next to it at most a short text (an id, ...)."""
+    has_ids = isinstance(row, dict) and any(
+        isinstance(row.get(key), list) and row[key] and isinstance(row[key][0], int) for key in TOKEN_ID_FIELDS)
+    return has_ids and len(tokenize(text)) < EVAL_MIN_TOKEN_LENGTH
+
+
+def extract_fields(item: dict) -> dict[str, str | list[str]]:
+    """question, answer and passage of a reference item; question_turns too if the question is a conversation."""
     fields = {}
     for key in QUESTION_FIELDS:
         if key in item and isinstance(item[key], str) and item[key].strip():
-            fields["question"] = item[key]
+            turns = chat_turns(item[key])
+            fields["question"] = item[key] if turns is None else "\n".join(turns)
+            if turns is not None:
+                fields["question_turns"] = turns
             break
     for key in ANSWER_FIELDS:
         if key in item and isinstance(item[key], str) and item[key].strip():
@@ -265,8 +352,10 @@ class ReferenceIndex:
 
             if "question" in fields:
                 tokens = tokenize(fields["question"])
-                ng_set = set(make_ngrams(tokens, QUESTION_NGRAM_SIZE))
-                item_data["question"] = {"tokens": tokens, "ngrams": ng_set, "token_count": len(tokens)}
+                # No n-gram across two turns of a conversation: documents with a chat template have role markers there.
+                turns = fields.get("question_turns", [fields["question"]])
+                ng_set = {ng for turn in turns for ng in make_ngrams(tokenize(turn), QUESTION_NGRAM_SIZE)}
+                item_data["question"] = {"tokens": tokens, "ngrams": ng_set, "token_count": len(tokens), "turns": len(turns)}
                 for ng in ng_set:
                     self.q_ng_to_items.setdefault(ng, set()).add(idx)
                     q_df[ng] += 1
@@ -432,6 +521,24 @@ class ReferenceIndex:
 
         return Cluster(doc_matches=doc_matches, rightmost_idx=current)
 
+    def _merge_conversation_clusters(self, clusters: list[Cluster]) -> list[Cluster]:
+        """Joins the clusters of one reference conversation into one.
+
+        The role markers of a chat template between two turns (e.g. Gemma's) can end a cluster, and no single turn
+        would then reach the threshold.
+        """
+        merged: dict[int, ClusterDocMatch] = {}
+        for cluster in clusters:
+            for idx in [i for i in cluster.doc_matches if self.item_fields[i]["question"]["turns"] > 1]:
+                match = cluster.doc_matches.pop(idx)
+                if idx in merged:
+                    merged[idx].matched_ngs |= match.matched_ngs
+                    merged[idx].start_idx = min(merged[idx].start_idx, match.start_idx)
+                    merged[idx].end_idx = max(merged[idx].end_idx, match.end_idx)
+                else:
+                    merged[idx] = match
+        return clusters + [Cluster(doc_matches=merged)]
+
     # ---- answer boundary detection (decon answer_boundary.rs) ----
 
     def _find_answer_idf(
@@ -535,7 +642,7 @@ class ReferenceIndex:
         if len(doc_tokens) < QUESTION_NGRAM_SIZE:
             return []
 
-        clusters = self._find_clusters(doc_tokens)
+        clusters = self._merge_conversation_clusters(self._find_clusters(doc_tokens))
 
         # Collect best match per reference item across all clusters
         best_matches: dict[int, dict] = {}
@@ -601,8 +708,14 @@ class ReferenceIndex:
                 cum_len = sum(item_data[f]["token_count"] for f in present)
                 adj_threshold = interpolate_threshold(cum_len, threshold)
 
+                # A verbatim test question with another answer, or with none, is test data too. Such a match is reported
+                # with the question's own score, threshold and length.
                 if combined < adj_threshold:
-                    continue
+                    combined, cum_len = q_score, q_token_len
+                    adj_threshold = interpolate_threshold(q_token_len, QUESTION_ALONE_THRESHOLD)
+                    # 1e-9: the IDF sums of identical n-gram sets differ by rounding.
+                    if q_token_len < EVAL_MIN_TOKEN_LENGTH or q_score < adj_threshold - 1e-9:
+                        continue
 
                 # keep best match per reference item
                 if item_idx in best_matches and best_matches[item_idx]["combined_score"] >= round(combined, 4):
@@ -639,13 +752,15 @@ def read_reference(path: Path) -> list[dict]:
     return items
 
 
-def read_input_documents(input_file, input_format: str, text_field: str) -> list[dict]:
+def read_input_documents(input_file, input_format: str, text_field: str | None) -> tuple[list[dict], int]:
+    """The documents to check, and the number of rows without text to check (empty, or token ids)."""
     if input_file is None:
         stream = sys.stdin
     else:
         stream = open(input_file, "r")
 
     documents = []
+    rows_without_text = 0
     try:
         for line_no, line in enumerate(stream, 1):
             line = line.strip()
@@ -653,23 +768,19 @@ def read_input_documents(input_file, input_format: str, text_field: str) -> list
                 continue
             if input_format == "text":
                 documents.append({"text": line, "source": f"line:{line_no}"})
-            else:
-                obj = json.loads(line)
-                text = obj.get(text_field)
-                if text is None:
-                    for key in ("text", "content", "input", "prompt", "question"):
-                        if key in obj:
-                            text = obj[key]
-                            break
-                if text is None:
-                    text = " ".join(v for v in obj.values() if isinstance(v, str))
-                if not text:
-                    continue
+                continue
+            row = json.loads(line)
+            if text_field is not None and isinstance(row, dict) and text_field in row:
+                row = {text_field: row[text_field]}
+            text = "\n".join(collect_text(row))
+            if text and not holds_unchecked_token_ids(row, text):
                 documents.append({"text": text, "source": f"line:{line_no}"})
+            else:
+                rows_without_text += 1
     finally:
         if input_file is not None:
             stream.close()
-    return documents
+    return documents, rows_without_text
 
 
 def print_summary(total_docs: int, contaminated_docs: int, total_matches: int, file=sys.stderr):
@@ -696,8 +807,8 @@ def main():
                         help="Input file (JSONL or text). Reads from stdin if omitted.")
     parser.add_argument("--input-format", choices=["jsonl", "text"], default="jsonl",
                         help="Input format: jsonl (default) or text (one doc per line).")
-    parser.add_argument("--text-field", default="text",
-                        help="JSON field containing document text (default: 'text').")
+    parser.add_argument("--text-field", default=None,
+                        help="Check only this JSON field of the rows that have it (default: all the text of each row).")
     parser.add_argument("--reference", "-r", type=str, required=True,
                         help="Path to reference data file (JSON array or JSONL).")
     parser.add_argument("--show-ref", action="store_true",
@@ -708,7 +819,7 @@ def main():
     ref_path = Path(args.reference)
     if not ref_path.exists():
         print(f"Error: reference file not found: {ref_path}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(2)
 
     print(f"Loading reference data from {ref_path}...", file=sys.stderr)
     ref_items = read_reference(ref_path)
@@ -716,9 +827,27 @@ def main():
           f"(q_ngram={QUESTION_NGRAM_SIZE}, a_ngram={ANSWER_NGRAM_SIZE}, p_ngram={PASSAGE_NGRAM_SIZE}, "
           f"tokenizer={TOKENIZER_NAME})...", file=sys.stderr)
     index = ReferenceIndex(ref_items)
+    if not any(index.item_fields):
+        print(f"Error: no reference item in {ref_path} can be checked.", file=sys.stderr)
+        sys.exit(2)
     print(f"Index built: {len(index.q_ng_to_items)} unique question {QUESTION_NGRAM_SIZE}-grams.", file=sys.stderr)
+    not_indexed = sum(1 for fields in index.item_fields if not fields)
+    if not_indexed:
+        print(f"NOTE: {not_indexed} of {len(ref_items)} reference items are too short to check "
+              f"(under {EVAL_MIN_TOKEN_LENGTH} tokens); copies of them are not detected.", file=sys.stderr)
+    short_questions = sum(1 for fields in index.item_fields
+                          if "question" in fields and fields["question"]["token_count"] < EVAL_MIN_TOKEN_LENGTH)
+    if short_questions:
+        print(f"NOTE: {short_questions} more have a question under {EVAL_MIN_TOKEN_LENGTH} tokens; a copy is detected "
+              f"at most together with its reference answer.", file=sys.stderr)
 
-    documents = read_input_documents(args.input, args.input_format, args.text_field)
+    documents, rows_without_text = read_input_documents(args.input, args.input_format, args.text_field)
+    if not documents:
+        print(f"Error: nothing to check: no text in the input ({rows_without_text} rows without text). "
+              "This is not a clean result.", file=sys.stderr)
+        sys.exit(2)
+    if rows_without_text:
+        print(f"WARNING: {rows_without_text} rows hold no text (empty, or token ids) and were NOT checked.", file=sys.stderr)
     print(f"Checking {len(documents)} documents...", file=sys.stderr)
 
     total_matches = 0
