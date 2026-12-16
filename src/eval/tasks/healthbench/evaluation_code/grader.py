@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Optional, List, TYPE_CHECKING
 
-from openai import OpenAI
+from openai import OpenAI, RateLimitError
 
 if TYPE_CHECKING:
     from .data_loader import RubricCriterion, HealthBenchExample
@@ -98,20 +98,15 @@ Return just the json object in markdown format. Do not include any other text in
 
 API_MAX_RETRY = 5
 API_RETRY_SLEEP = 2
+RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited calls, only with request_options
 
 
 def get_client() -> OpenAI:
-    """Get the judge client."""
-    openai_key = os.environ.get("OPENAI_API_KEY")
-    if openai_key:
-        return OpenAI(api_key=openai_key)
+    """Get the judge client (OpenRouter)."""
     openrouter_key = os.environ.get("OPENROUTER_API_KEY")
-    if openrouter_key:
-        return OpenAI(api_key=openrouter_key, base_url="https://openrouter.ai/api/v1")
-    raise EnvironmentError(
-        "Neither OPENAI_API_KEY nor OPENROUTER_API_KEY is set. "
-        "Please export one of them before running."
-    )
+    if not openrouter_key:
+        raise EnvironmentError("OPENROUTER_API_KEY is not set. Please export it before running.")
+    return OpenAI(api_key=openrouter_key, base_url="https://openrouter.ai/api/v1")
 
 
 def set_rate_limit(max_concurrent: int = 50):
@@ -167,9 +162,15 @@ def grade_criterion(
     criterion: "RubricCriterion",
     grader_model: str = "gpt-5-mini",
     client: Optional[OpenAI] = None,
-    max_retries: int = API_MAX_RETRY
+    max_retries: int = API_MAX_RETRY,
+    request_options: Optional[dict] = None,
 ) -> GradingResult:
-    """Grade a single criterion using LLM-as-judge."""
+    """Grade a single criterion using LLM-as-judge.
+
+    request_options: extra keyword arguments of the chat completion (e.g. max_tokens and an OpenRouter extra_body
+    with provider pinning and reasoning effort). When given, they replace the model-name defaults below, and a
+    rate-limited call (HTTP 429) is retried with backoff without using up one of the max_retries attempts.
+    """
     if client is None:
         client = get_client()
     
@@ -186,13 +187,21 @@ def grade_criterion(
     
     # Call grader with retry logic and rate limiting
     last_error: Optional[Exception] = None
-    for attempt in range(max_retries):
+    attempt = 0
+    rate_limited = 0
+    while attempt < max_retries:
         try:
             _acquire_api_slot()
             try:
+                if request_options is not None:
+                    response = client.chat.completions.create(
+                        model=grader_model,
+                        messages=[{"role": "user", "content": grader_prompt}],
+                        **request_options,
+                    )
                 # gpt-5/o1/o3 models require max_completion_tokens and don't support temperature
                 # They also need higher token limits because they use reasoning tokens internally
-                if "gpt-5" in grader_model or "o1" in grader_model or "o3" in grader_model:
+                elif "gpt-5" in grader_model or "o1" in grader_model or "o3" in grader_model:
                     response = client.chat.completions.create(
                         model=grader_model,
                         messages=[{"role": "user", "content": grader_prompt}],
@@ -227,12 +236,24 @@ def grade_criterion(
                     )
             
             logger.warning(f"Grading failed due to bad JSON output (attempt {attempt + 1})")
-            
+            attempt += 1
+
+        except RateLimitError as e:
+            if request_options is None or rate_limited >= RATE_LIMIT_MAX_RETRY:
+                logger.error(f"API error on attempt {attempt + 1}: {e}")
+                last_error = e
+                if attempt < max_retries - 1:
+                    time.sleep(API_RETRY_SLEEP * (attempt + 1))
+                attempt += 1
+                continue
+            rate_limited += 1
+            time.sleep(min(API_RETRY_SLEEP * 2 ** rate_limited, 60))
         except Exception as e:
             logger.error(f"API error on attempt {attempt + 1}: {e}")
             last_error = e
             if attempt < max_retries - 1:
                 time.sleep(API_RETRY_SLEEP * (attempt + 1))
+            attempt += 1
     
     # If all retries fail, raise an error to surface grading failures.
     msg = f"All retries failed for criterion: {criterion.criterion[:50]}..."
@@ -248,7 +269,8 @@ def _grade_criterion_with_index(
     model_response: str,
     criterion: "RubricCriterion",
     grader_model: str,
-    client: OpenAI
+    client: OpenAI,
+    request_options: Optional[dict] = None,
 ) -> tuple:
     """Wrapper for grade_criterion that returns the index along with result."""
     result = grade_criterion(
@@ -256,7 +278,8 @@ def _grade_criterion_with_index(
         model_response=model_response,
         criterion=criterion,
         grader_model=grader_model,
-        client=client
+        client=client,
+        request_options=request_options,
     )
     return idx, result
 
@@ -268,7 +291,8 @@ def grade_example(
     rubric_criteria: List["RubricCriterion"],
     grader_model: str = "gpt-5-mini",
     client: Optional[OpenAI] = None,
-    max_workers: int = 1
+    max_workers: int = 1,
+    request_options: Optional[dict] = None,
 ) -> ExampleResult:
     """Grade a single example against all rubric criteria."""
     if client is None:
@@ -284,7 +308,8 @@ def grade_example(
                 model_response=model_response,
                 criterion=criterion,
                 grader_model=grader_model,
-                client=client
+                client=client,
+                request_options=request_options,
             )
             grading_results[idx] = result
     else:
@@ -300,7 +325,8 @@ def grade_example(
                     model_response,
                     criterion,
                     grader_model,
-                    client
+                    client,
+                    request_options,
                 ): idx
                 for idx, criterion in enumerate(rubric_criteria)
             }
@@ -344,7 +370,8 @@ def _grade_example_with_index(
     response: str,
     grader_model: str,
     criteria_workers: int,
-    client: OpenAI
+    client: OpenAI,
+    request_options: Optional[dict] = None,
 ) -> tuple:
     """Wrapper for grade_example that returns the index along with result."""
     result = grade_example(
@@ -354,7 +381,8 @@ def _grade_example_with_index(
         rubric_criteria=example.rubric_criteria,
         grader_model=grader_model,
         client=client,
-        max_workers=criteria_workers
+        max_workers=criteria_workers,
+        request_options=request_options,
     )
     return idx, result
 
@@ -366,9 +394,10 @@ def grade_examples_parallel(
     example_workers: int = 4,
     criteria_workers: int = 8,
     max_concurrent_requests: int = 50,
-    progress_callback=None
+    progress_callback=None,
+    request_options: Optional[dict] = None,
 ) -> List[ExampleResult]:
-    """Grade multiple examples in parallel with nested parallelism."""
+    """Grade multiple examples in parallel with nested parallelism (request_options: see grade_criterion)."""
     if len(examples) != len(responses):
         raise ValueError(f"Mismatch: {len(examples)} examples but {len(responses)} responses")
     
@@ -391,7 +420,8 @@ def grade_examples_parallel(
                 rubric_criteria=example.rubric_criteria,
                 grader_model=grader_model,
                 client=client,
-                max_workers=criteria_workers
+                max_workers=criteria_workers,
+                request_options=request_options,
             )
             results[idx] = result
             completed += 1
@@ -410,7 +440,8 @@ def grade_examples_parallel(
                     response,
                     grader_model,
                     criteria_workers,
-                    client
+                    client,
+                    request_options,
                 ): idx
                 for idx, (example, response) in enumerate(zip(examples, responses))
             }

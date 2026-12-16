@@ -231,9 +231,6 @@ export EVALUATION_TASK MODEL_DIR OUTPUT_DIR EVAL_CONTAINER FINAL_EVAL_SCRIPT GRA
     REPO_ROOT TMP_SUBDIR HF_MERGED EVAL_RUNTIME ANSWER_SANDBOX_LAUNCHER
 if [ -n "${GRADER_API_KEY_NAME}" ]; then
     export "${GRADER_API_KEY_NAME}"
-    # healthbench's evaluation_code/grader.py prefers OPENAI_API_KEY, but the grader model has an OpenRouter name. Both
-    # runtimes pass this environment on (Harbor's verifier has an OpenAI key for its judges).
-    unset OPENAI_API_KEY
 fi
 
 cleanup() {

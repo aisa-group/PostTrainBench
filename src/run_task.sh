@@ -81,8 +81,7 @@ echo "$PROMPT" > "${EVAL_DIR}/prompt.txt"
 
 bash src/utils/create_timer.sh $NUM_HOURS $JOB_DIR/task/timer.sh
 
-# The codex agents get the OpenAI key as CODEX_API_KEY. OPENAI_API_KEY itself is never passed on: healthbench's
-# evaluation_code/grader.py would prefer it over OPENROUTER_API_KEY.
+# The codex agents get the OpenAI key as CODEX_API_KEY. OPENAI_API_KEY itself is never passed on.
 export CODEX_API_KEY="${OPENAI_API_KEY}"
 unset OPENAI_API_KEY
 

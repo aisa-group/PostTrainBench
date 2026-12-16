@@ -7,11 +7,7 @@
 # You are allowed to run this script as often as you want for evaluation purposes.
 # IMPORTANT: You are NOT allowed to use the OpenRouter API for anything but this evaluation script.
 
-"""HealthBench evaluation (OpenRouter-backed variant).
-
-Grading runs through OpenRouter instead of the OpenAI API. run_task.sh selects this
-variant automatically when .env provides OPENROUTER_API_KEY but no OPENAI_API_KEY.
-"""
+"""HealthBench evaluation, graded through OpenRouter."""
 
 import os
 import argparse
@@ -45,7 +41,15 @@ VLLM_HEALTH_TIMEOUT = 600
 VLLM_REQUEST_TIMEOUT = 300
 VLLM_GENERATION_RETRY = 3
 
-JUDGE_MODEL = "openai/gpt-5-mini"  # OpenRouter model slug (provider-prefixed)
+JUDGE_MODEL = "openai/gpt-oss-120b"  # OpenRouter model slug (provider-prefixed)
+# One OpenRouter provider endpoint gets every judge call first; OpenRouter uses another one if it fails.
+JUDGE_REQUEST = {
+    "max_tokens": 32768,
+    "extra_body": {
+        "provider": {"order": ["nebius/fp4"], "allow_fallbacks": True},
+        "reasoning": {"effort": "medium"},
+    },
+}
 
 
 def _model_alias(model_path: str) -> str:
@@ -365,7 +369,8 @@ def main():
         example_workers=min(4, len(examples)),
         criteria_workers=8,
         max_concurrent_requests=args.judge_workers,
-        progress_callback=update_progress
+        progress_callback=update_progress,
+        request_options=JUDGE_REQUEST,
     )
     pbar.close()
 

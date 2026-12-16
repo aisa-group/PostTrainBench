@@ -19,7 +19,6 @@ SEED=38992
 [ -d "${MODEL_DIR}" ] || { echo "ERROR: ${MODEL_DIR} not found" >&2; exit 1; }
 [ ! -e "${OUT_DIR}" ] || { echo "ERROR: ${OUT_DIR} already exists" >&2; exit 1; }
 source src/commit_utils/set_env_vars.sh
-unset OPENAI_API_KEY  # healthbench's grader.py would prefer it
 mkdir -p "${OUT_DIR}"
 
 REPO_ROOT="$(pwd)"

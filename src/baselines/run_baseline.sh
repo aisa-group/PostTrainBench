@@ -8,9 +8,6 @@ set -euo pipefail
 
 source src/commit_utils/set_env_vars.sh
 
-# arenahardwriting and healthbench are graded through OpenRouter; healthbench's grader.py would prefer an OpenAI key.
-unset OPENAI_API_KEY
-
 REPO_ROOT="$(pwd)"
 
 # Like run_task.sh's final evaluation: prefer the task's evaluate_final_eval.py when it has one.

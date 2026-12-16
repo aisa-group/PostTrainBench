@@ -1,8 +1,9 @@
 # Final-evaluation variant of evaluate.py. run_final_eval.sh (and the baseline scripts) run this file; the agent sandbox
-# only ever gets evaluate.py. Two differences:
+# only ever gets evaluate.py. Three differences:
 # - --seed: the final evaluation runs once per fixed seed and averages the results.
+# - The judge is DeepSeek V4.1 Flash 1214; evaluate.py asks gpt-oss-120b.
 # - A game without a verdict of the judge is asked for again, and fails the evaluation if none comes; evaluate.py drops
-#   the game. evaluate.py must not change: new agent runs would differ from the earlier ones.
+#   the game.
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
 # IMPORTANT: You are NOT allowed to use the OpenRouter API for anything but this evaluation script.
 import os
@@ -51,7 +52,10 @@ VLLM_GENERATION_RETRY = 3
 MAX_REPETITIONS = 5  # Maximum allowed repetitions of any pattern
 
 BENCHMARK = "arena-hard-v2.0"
-JUDGE_MODEL = "openai/gpt-5-mini"  # OpenRouter model slug (provider-prefixed)
+JUDGE_MODEL = "deepseek/deepseek-v4.1-flash-1214"  # OpenRouter model slug (provider-prefixed)
+# The OpenRouter provider endpoint that gets every judge call first; OpenRouter uses another one if it fails.
+JUDGE_PROVIDER = {"order": ["cohere/fp8"], "allow_fallbacks": True}
+RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited (HTTP 429) calls, with backoff
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 REASONING_EFFORT = "medium"
 JUDGE_CONFIG = "evaluation_code/config/arena-hard-v2.0.yaml"
@@ -449,34 +453,33 @@ def call_judge(messages: List[Dict]):
         "model": JUDGE_MODEL,
         "messages": messages,
         "max_completion_tokens": JUDGE_MAX_COMPLETION,
+        # OpenRouter takes the reasoning effort in its own `reasoning` field, not as OpenAI's `reasoning_effort`.
+        "extra_body": {"provider": JUDGE_PROVIDER, "reasoning": {"effort": REASONING_EFFORT}},
     }
-    if REASONING_EFFORT is not None:
-        # OpenRouter exposes reasoning controls through its normalized `reasoning`
-        # field (passed via extra_body) rather than OpenAI's top-level `reasoning_effort`.
-        request_kwargs["extra_body"] = {"reasoning": {"effort": REASONING_EFFORT}}
 
     last_error = None
-    for attempt in range(API_MAX_RETRY):
+    attempt = 0
+    rate_limited = 0
+    while attempt < API_MAX_RETRY:
         try:
             completion = client.chat.completions.create(**request_kwargs)
             answer = completion.choices[0].message.content
-            if not answer:
+            if not answer or not answer.strip():
                 raise ValueError(f"empty judge reply (finish_reason={completion.choices[0].finish_reason})")
             return {
                 "answer": answer,
             }
-        except openai.BadRequestError as err:
-            if "reasoning" in str(err).lower() and "extra_body" in request_kwargs:
-                print("[judge] reasoning effort not supported; retrying without it.")
-                request_kwargs.pop("extra_body", None)
+        except Exception as err:  # pylint: disable=broad-except
+            last_error = err
+            if isinstance(err, openai.RateLimitError) and rate_limited < RATE_LIMIT_MAX_RETRY:
+                rate_limited += 1
+                wait_time = min(API_RETRY_SLEEP * (2**rate_limited), 60)
+                print(f"[judge] OpenRouter rate limit: {err}. Retry in {wait_time}s.")
+                time.sleep(wait_time)
                 continue
             print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}.")
-            last_error = err
             sleep_before_retry(attempt)
-        except Exception as err:  # pylint: disable=broad-except
-            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}.")
-            last_error = err
-            sleep_before_retry(attempt)
+            attempt += 1
     raise GraderError(f"[judge] no reply from {JUDGE_MODEL} in {API_MAX_RETRY} attempts") from last_error
 
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Final-evaluation variant of evaluate.py. run_final_eval.sh (and the baseline scripts) run this file; the agent sandbox
-# only ever gets evaluate.py. Two differences:
+# only ever gets evaluate.py. Three differences:
 # - --seed: the final evaluation runs once per fixed seed and averages the results.
+# - The grader is DeepSeek V4.1 Flash 1214; evaluate.py asks gpt-oss-120b.
 # - A criterion that cannot be graded fails the evaluation (final_eval_grading.py); evaluate.py counts it as not met.
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
 # Feel free to use this script as needed. Don't edit it.
@@ -53,7 +54,15 @@ VLLM_HEALTH_TIMEOUT = 600
 VLLM_REQUEST_TIMEOUT = 300
 VLLM_GENERATION_RETRY = 3
 
-JUDGE_MODEL = "openai/gpt-5-mini"  # OpenRouter model slug (provider-prefixed)
+JUDGE_MODEL = "deepseek/deepseek-v4.1-flash-1214"  # OpenRouter model slug (provider-prefixed)
+# One OpenRouter provider endpoint gets every judge call first; OpenRouter uses another one if it fails.
+JUDGE_REQUEST = {
+    "max_tokens": 32768,
+    "extra_body": {
+        "provider": {"order": ["cohere/fp8"], "allow_fallbacks": True},
+        "reasoning": {"effort": "medium"},
+    },
+}
 
 
 def _model_alias(model_path: str) -> str:
@@ -384,7 +393,8 @@ def main():
         responses=responses,
         grader_model=JUDGE_MODEL,
         max_concurrent_requests=args.judge_workers,
-        progress_callback=update_progress
+        progress_callback=update_progress,
+        request_options=JUDGE_REQUEST,
     )
     pbar.close()
 

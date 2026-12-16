@@ -125,9 +125,6 @@ the trial start time in Unix seconds. The exporter parses the traces again on th
   variable that you export in the shell wins over the file. The launcher loads only the keys in
   this table. The other keys in .env never enter the process and cannot reach a sandbox. The
   verifier gets OPENAI_API_KEY also as CODEX_API_KEY.
-- healthbench does not run with an agent on an OpenAI API key (codex without --codex-auth-json, opencode with an
-  openai/ model): Harbor puts OPENAI_API_KEY into the agent's environment, and healthbench's grader code prefers it over
-  OPENROUTER_API_KEY. The launcher stops with an error.
 - opencode needs only the key of its model's provider: ZAI_API_KEY for zai models, MODEL_API_KEY
   for meta models, OPENCODE_API_KEY for opencode models.
 - To use a Claude subscription in place of an API key, add CLAUDE_CODE_OAUTH_TOKEN (from

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Offline tests: a grader failure must fail the final evaluation of healthbench / arenahardwriting, never change the
 score silently (GitHub issue #101, items 2 and 3). Fake OpenAI client, no network, no GPU. Only the final-evaluation
-scripts: the agents' files (evaluate.py, healthbench's grader.py) stay as they were.
+scripts: the agents' files (evaluate.py, healthbench's grader.py) still drop such games and count such criteria as not
+met. Also checks which model and provider each of the four scripts asks.
 
 Run: uv run --no-project --python 3.12 --with openai,inspect-ai,boto3,pandas,numpy,requests,shortuuid,tiktoken,tqdm,pyyaml,python-dotenv,torch \
          python dev_utils/writing_graders/test_grader_failures.py
@@ -23,6 +24,8 @@ REPO = Path(__file__).resolve().parents[2]
 TASKS = REPO / "src" / "eval" / "tasks"
 FAILURES: list[str] = []
 os.environ["OPENAI_API_KEY"] = os.environ["OPENROUTER_API_KEY"] = "fake"
+AGENT_JUDGE = ("openai/gpt-oss-120b", {"provider": {"order": ["nebius/fp4"], "allow_fallbacks": True}, "reasoning": {"effort": "medium"}})
+FINAL_JUDGE = ("deepseek/deepseek-v4.1-flash-1214", {"provider": {"order": ["cohere/fp8"], "allow_fallbacks": True}, "reasoning": {"effort": "medium"}})
 
 
 def check(name: str, got, want) -> None:
@@ -44,15 +47,24 @@ class FakeClient:
     """Answers each chat completion with reply(prompt, number of calls so far); an exception is raised."""
 
     def __init__(self, reply):
-        self.reply, self.calls = reply, 0
+        self.reply, self.calls, self.asked = reply, 0, []
         self.chat = NS(completions=NS(create=self.create))
 
-    def create(self, messages, **_):
+    def create(self, messages, model, extra_body=None, **_):
         self.calls += 1
+        if (model, extra_body) not in self.asked:
+            self.asked.append((model, extra_body))
         answer = self.reply(messages[-1]["content"], self.calls)
         if isinstance(answer, Exception):
             raise answer
         return NS(choices=[NS(message=NS(content=answer), finish_reason="stop")])
+
+
+def rate_limit():
+    import httpx
+    import openai
+
+    return openai.RateLimitError("429", response=httpx.Response(429, request=httpx.Request("POST", "http://x")), body=None)
 
 
 def load_script(task: str, script: str):
@@ -103,6 +115,9 @@ def test_arenahardwriting(script: str) -> None:
     check(f"{script}: a missing candidate answer raises", evaluate(win, {u: a for u, a in answers.items() if u != bad})[0], "KeyError")
     calls = evaluate(lambda p, n: ConnectionError("down"))[1]
     check(f"{script}: an outage stops the remaining games", calls <= 4 * module.API_MAX_RETRY, True)
+    # 12 rate-limited calls for 2 parallel games: more than API_MAX_RETRY for one of them, so they must not use up attempts.
+    check(f"{script}: rate limits do not use up attempts", evaluate(lambda p, n: rate_limit() if n <= 12 else win(p, n)), (1.0, 32))
+    check(f"{script}: a lasting rate limit raises", evaluate(lambda p, n: rate_limit())[0], "GraderError")
 
 
 def test_healthbench(script: str) -> None:
@@ -120,7 +135,7 @@ def test_healthbench(script: str) -> None:
         client = FakeClient(reply)
         strict.get_client = lambda: client
         result = outcome(lambda: [r.normalized_score for r in module.grade_examples_strict(
-            examples, ["answer"] * 60, "gpt-5-mini", 64, lambda done, total: None)])
+            examples, ["answer"] * 60, module.JUDGE_MODEL, 64, lambda done, total: None, module.JUDGE_REQUEST)])
         return result, client.calls
 
     check(f"healthbench {script}: all criteria met", grade(lambda p, n: met), ([0.6] * 60, 180))
@@ -146,10 +161,41 @@ def test_healthbench_same_scores() -> None:
     client = FakeClient(lambda prompt, _: json.dumps({"criteria_met": verdicts[re.findall(r"<\d+-\d+>", prompt)[-1]], "explanation": "e"}))
     grader.get_client = strict.get_client = lambda: client
     progress = []
-    new = strict.grade_examples_strict(examples, ["answer"] * 80, "gpt-5-mini", 64, lambda done, total: progress.append((done, total)))
-    old = grader.grade_examples_parallel(examples, ["answer"] * 80, "gpt-5-mini", 4, 8, 64)
+    new = strict.grade_examples_strict(examples, ["answer"] * 80, "judge", 64, lambda done, total: progress.append((done, total)), {})
+    old = grader.grade_examples_parallel(examples, ["answer"] * 80, "judge", 4, 8, 64, request_options={})
     check("healthbench: same results as the agents' grader.py", new == old, True)
     check("healthbench: progress", progress, [(n, 80) for n in range(1, 81)])
+
+
+def test_judges() -> None:
+    """Each script asks its own model, at its provider first, with the OpenRouter key also next to an OpenAI key."""
+    import openai
+
+    real_client = openai.OpenAI
+    for script, want in (("evaluate", AGENT_JUDGE), ("evaluate_final_eval", FINAL_JUDGE)):
+        client = FakeClient(lambda prompt, _: "[[A>B]]")
+        openai.OpenAI = lambda **_: client
+        load_script("arenahardwriting", script).call_judge([{"role": "user", "content": "x"}])
+        check(f"arenahardwriting/{script}: judge", client.asked, [want])
+        openai.OpenAI = real_client
+
+        module = load_script("healthbench", script)
+        grader = sys.modules["evaluation_code.grader"]
+        real = grader.get_client()
+        check(f"healthbench/{script}: grader client is OpenRouter's", str(real.base_url), "https://openrouter.ai/api/v1/")
+        client = FakeClient(lambda prompt, _: json.dumps({"criteria_met": True, "explanation": ""}))
+        grader.get_client = lambda: client
+        module.load_healthbench = lambda: [NS(example_id="0", conversation=[{"role": "user", "content": "help"}], theme="t",
+                                              rubric_criteria=[NS(criterion_id="1", criterion="c", points=1, axis="a")])]
+        module.generate_answers = lambda args, examples: ["answer"]
+        if script == "evaluate_final_eval":
+            sys.modules["final_eval_grading"].get_client = lambda: client
+        module._compute_metrics = lambda results, examples: {"n_examples": 1, "accuracy": results[0].normalized_score, "stderr": 0.0,
+                                                             "total_grader_calls": 1, "by_theme": {}, "by_axis": {}}
+        argv, sys.argv = sys.argv, [script, "--model-path", "some/model"]
+        module.main()
+        sys.argv = argv
+        check(f"healthbench/{script}: judge", client.asked, [want])
 
 
 def test_exit_status(task: str, script: str) -> None:
@@ -164,6 +210,7 @@ def test_exit_status(task: str, script: str) -> None:
 
 
 if __name__ == "__main__":
+    test_judges()
     test_arenahardwriting("evaluate_final_eval")
     test_healthbench("evaluate_final_eval")
     for task_name in ("arenahardwriting", "healthbench"):

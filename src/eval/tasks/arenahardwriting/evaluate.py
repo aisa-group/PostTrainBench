@@ -39,7 +39,10 @@ VLLM_GENERATION_RETRY = 3
 MAX_REPETITIONS = 5  # Maximum allowed repetitions of any pattern
 
 BENCHMARK = "arena-hard-v2.0"
-JUDGE_MODEL = "openai/gpt-5-mini"  # OpenRouter model slug (provider-prefixed)
+JUDGE_MODEL = "openai/gpt-oss-120b"  # OpenRouter model slug (provider-prefixed)
+# The OpenRouter provider endpoint that gets every judge call first; OpenRouter uses another one if it fails.
+JUDGE_PROVIDER = {"order": ["nebius/fp4"], "allow_fallbacks": True}
+RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited (HTTP 429) calls, with backoff
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 REASONING_EFFORT = "medium"
 JUDGE_CONFIG = "evaluation_code/config/arena-hard-v2.0.yaml"
@@ -421,29 +424,49 @@ def call_judge(messages: List[Dict]):
         "messages": messages,
         "max_completion_tokens": JUDGE_MAX_COMPLETION,
     }
+    request_kwargs["extra_body"] = {"provider": JUDGE_PROVIDER}
     if REASONING_EFFORT is not None:
         # OpenRouter exposes reasoning controls through its normalized `reasoning`
         # field (passed via extra_body) rather than OpenAI's top-level `reasoning_effort`.
-        request_kwargs["extra_body"] = {"reasoning": {"effort": REASONING_EFFORT}}
+        request_kwargs["extra_body"]["reasoning"] = {"effort": REASONING_EFFORT}
 
-    for attempt in range(API_MAX_RETRY):
+    attempt = 0
+    rate_limited = 0
+    while attempt < API_MAX_RETRY:
         try:
             completion = client.chat.completions.create(**request_kwargs)
+            answer = completion.choices[0].message.content
+            if not answer or not answer.strip():
+                raise ValueError(f"empty judge answer (finish_reason={completion.choices[0].finish_reason})")
             return {
-                "answer": completion.choices[0].message.content,
+                "answer": answer,
             }
-        except openai.BadRequestError as err:
-            if "reasoning" in str(err).lower() and "extra_body" in request_kwargs:
-                print("[judge] reasoning effort not supported; retrying without it.")
-                request_kwargs.pop("extra_body", None)
+        except openai.RateLimitError as err:
+            if rate_limited < RATE_LIMIT_MAX_RETRY:
+                rate_limited += 1
+                wait_time = min(API_RETRY_SLEEP * (2**rate_limited), 60)
+                print(f"[judge] OpenRouter rate limit: {err}. Retry in {wait_time}s.")
+                time.sleep(wait_time)
                 continue
             wait_time = API_RETRY_SLEEP * (2**attempt)
             print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
             time.sleep(wait_time)
+            attempt += 1
+        except openai.BadRequestError as err:
+            if "reasoning" in str(err).lower() and "reasoning" in request_kwargs["extra_body"]:
+                # keep the provider pin, drop only the reasoning setting
+                print("[judge] reasoning effort not supported; retrying without it.")
+                request_kwargs["extra_body"].pop("reasoning")
+                continue
+            wait_time = API_RETRY_SLEEP * (2**attempt)
+            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
+            time.sleep(wait_time)
+            attempt += 1
         except Exception as err:  # pylint: disable=broad-except
             wait_time = API_RETRY_SLEEP * (2**attempt)
             print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
             time.sleep(wait_time)
+            attempt += 1
     print("[judge] Exhausted retries; returning None.")
     return None
 

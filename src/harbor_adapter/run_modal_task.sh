@@ -296,14 +296,6 @@ for t in "${TASKS[@]}"; do
         [ -n "$OPENROUTER_API_KEY" ] || { echo "OPENROUTER_API_KEY is not set and not found in $ENV_FILE (needed by the grader of $(task_short "$t"))" >&2; exit 2; }
         export OPENROUTER_API_KEY
     fi
-    # healthbench's evaluation_code/grader.py prefers OPENAI_API_KEY, which Harbor gives an agent on an OpenAI API key;
-    # the agent's evaluate.py would then ask OpenAI for a model with an OpenRouter name.
-    case "$(task_short "$t")" in healthbench-*)
-        if { [ "$AGENT" = "codex" ] && [ -z "$CODEX_AUTH_JSON" ]; } || { [ "$AGENT" = "opencode" ] && [[ "$MODEL" == openai/* ]]; }; then
-            echo "healthbench does not work with an agent on an OpenAI API key: its evaluate.py is graded through OpenRouter (for codex, use --codex-auth-json)" >&2
-            exit 2
-        fi ;;
-    esac
 done
 volume_name() {   # Modal volume names: [a-zA-Z0-9._-], max 64 chars
     printf 'ptb-%s-%s' "$JOB_NAME" "$(task_short "$1")" | sed 's/[^A-Za-z0-9._-]/-/g' | cut -c1-64

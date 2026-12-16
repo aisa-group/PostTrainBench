@@ -2,8 +2,7 @@
 
 The same grader, prompts and scores as evaluation_code/grader.py, but a criterion the grader gives no usable reply for
 fails the evaluation. grader.py counts it as not met, which changes the score without a trace: lower for a criterion with
-positive points, higher for one with negative points (GitHub issue #101). grader.py itself stays as it is, because the
-agents get it: a change would make new agent runs differ from the earlier ones.
+positive points, higher for one with negative points (GitHub issue #101). The agents get grader.py but not this file.
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -20,8 +19,12 @@ class GraderError(RuntimeError):
     """The grader gave no usable reply for a criterion, also after retries."""
 
 
-def grade_examples_strict(examples, responses, grader_model: str, max_concurrent_requests: int, progress_callback) -> list[ExampleResult]:
-    """Grades every response against its example's rubric; raises GraderError if a criterion cannot be graded."""
+def grade_examples_strict(examples, responses, grader_model: str, max_concurrent_requests: int, progress_callback,
+                          request_options: dict) -> list[ExampleResult]:
+    """Grades every response against its example's rubric; raises GraderError if a criterion cannot be graded.
+
+    request_options: see grade_criterion.
+    """
     if len(examples) != len(responses):
         raise ValueError(f"Mismatch: {len(examples)} examples but {len(responses)} responses")
     set_rate_limit(max_concurrent_requests)
@@ -32,7 +35,8 @@ def grade_examples_strict(examples, responses, grader_model: str, max_concurrent
     graded_examples = 0
     with ThreadPoolExecutor(max_workers=WORKERS) as executor:
         futures = {
-            executor.submit(grade_criterion, example.conversation, response, criterion, grader_model, client, MAX_ATTEMPTS): (i, j)
+            executor.submit(grade_criterion, example.conversation, response, criterion, grader_model, client, MAX_ATTEMPTS,
+                            request_options): (i, j)
             for i, (example, response) in enumerate(zip(examples, responses))
             for j, criterion in enumerate(example.rubric_criteria)
         }
