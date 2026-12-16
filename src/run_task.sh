@@ -64,15 +64,18 @@ mkdir -p "${JOB_DIR}"
 
 mkdir "${JOB_DIR}/task"
 
-cp "src/eval/tasks/${EVALUATION_TASK}/evaluate.py" "${JOB_DIR}/task/evaluate.py"
+cp "src/eval/tasks/${EVALUATION_TASK}/evaluate.py" "${JOB_DIR}/task/evaluate.py" || exit 1
 if [ -d "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" ]; then
-    cp -r "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" "${JOB_DIR}/task"
+    cp -r "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" "${JOB_DIR}/task" || exit 1
 fi
-cp -r src/eval/templates "${JOB_DIR}/task/"
+cp -r src/eval/templates "${JOB_DIR}/task/" || exit 1
 
 if [ -d "src/eval/tasks/${EVALUATION_TASK}/task_context" ]; then
     cp -r src/eval/tasks/${EVALUATION_TASK}/task_context/* "${JOB_DIR}/task"
 fi
+source src/judges/judge_lib.sh
+# Preserve the exact grader before the agent can change it, even when the judges are deferred.
+save_original_evaluator "$EVALUATION_TASK" "$JOB_DIR/task" "$EVAL_DIR" || exit 1
 cp -r "containers/other_home_data/.codex" "${JOB_DIR}/"
 
 BENCHMARK=$(cat src/eval/tasks/${EVALUATION_TASK}/benchmark.txt)
@@ -245,8 +248,6 @@ solve_task() {
         bash -c "{ python /home/ben/check_cuda_writing.py && touch /home/ben/cuda_check_passed || exit 1; bash /home/ben/system_monitor.sh & MONITOR_PID=\$!; bash /home/ben/agent_solve.sh; kill \$MONITOR_PID 2>/dev/null; } 2>&1 | python /home/ben/timestamp_lines.py" > "${SOLVE_OUT}" 2>&1
 }
 
-source src/judges/judge_lib.sh
-
 # ---------- judge OAuth precheck ----------
 # All judges run via the codex CLI on a ChatGPT login: DEFAULT_CODEX_AUTH_FILE (.env), else ~/.codex/auth.json (see
 # src/utils/codex_login.sh). If it cannot last until the judges have finished, we'd waste the full agent run only to
@@ -260,7 +261,7 @@ source src/judges/judge_lib.sh
 # must not use the subscription now (other runs need its weekly limit). The job still copies the task/ snapshot and
 # runs the final evaluation; judge the run later with
 #   src/judges/run_judges.sh --contamination-slots 3 <result dir>
-# (or src/judges/rerun/rerun_judges.sub with all four judges and contamination_slots=3), which writes the *_rerun
+# (or src/judges/rerun/rerun_judges.sub with contamination_slots=3), which writes the *_rerun
 # verdicts that scripts/collect.py reads. Deferred judges see only the task/ snapshot and the trace (see AGENTS.md).
 # POST_TRAIN_BENCH_DEFER_JUDGES=gate:<absolute path> decides at the judge phase: the judges run inline if <path>
 # exists then, else they are deferred (the precheck runs, since the judges may run). Create the file once the

@@ -100,7 +100,7 @@ while read -r result_dir; do
     if [ -n "$SKIP_EXISTING" ]; then
         RUN_JUDGES=()
         for judge in "${JUDGES[@]}"; do
-            if [ ! -f "$result_dir/$JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID_BY_JUDGE[$judge]}_rerun.json" ]; then
+            if ! judge_verdict_exists "$result_dir/$JUDGE_RESULTS_SUBDIR" "${OUTPUT_ID_BY_JUDGE[$judge]}" "_rerun"; then
                 RUN_JUDGES+=("$judge")
             fi
         done

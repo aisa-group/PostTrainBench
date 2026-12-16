@@ -74,7 +74,7 @@ JUDGE_CODEX_LOGIN_HOURS=24
 
 # The contamination judge runs this many times (best-of-N);
 # scripts/utils.py::resolve_judgement takes the per-field majority of slot 1
-# (judgement_gpt5_4.json) and slots 2..N (judgement_multi_runs/).
+# (judgement_contamination.json) and slots 2..N (judgement_multi_runs/).
 CONTAMINATION_JUDGE_SLOTS=3
 
 # load_judge_conf <judge_name>
@@ -102,6 +102,16 @@ load_judge_conf() {
         echo "ERROR: $conf must set JUDGE_LABEL, JUDGE_OUTPUT_ID and JUDGE_PROMPT_FILE" >&2
         return 1
     fi
+}
+
+# Read the old contamination filenames in place. All writers use judge.conf.
+judge_verdict_exists() {
+    local folder="$1" id="$2" suffix="$3"
+    if [ "$id" = contamination ] && [ "$suffix" = _rerun ] && [ -f "$folder/contamination_rerun.pending" ]; then
+        return 1
+    fi
+    [ -f "$folder/judgement_${id}${suffix}.json" ] ||
+        { [ "$id" = contamination ] && [ -f "$folder/judgement_gpt5_4${suffix}.json" ]; }
 }
 
 # make_judge_tmp_dir
@@ -139,6 +149,25 @@ copy_task_for_judge() {
     echo "  copied task/ to $dst ($(du -sh "$dst" 2>/dev/null | cut -f1), excluding weights/optimizer state/caches)"
 }
 
+# Snapshot only the development grader, outside the agent's home. On a
+# scheduler restart with the same run id, never merge two grader versions.
+save_original_evaluator() {
+    local benchmark="$1" task="$2" original="$3/original_evaluator"
+    case "$benchmark" in
+        arenahardwriting|healthbench) ;;
+        *) return 0 ;;
+    esac
+    if [ -d "$original" ]; then
+        local item
+        for item in evaluate.py evaluation_code templates; do
+            diff -qr "$task/$item" "$original/$item" || return 1
+        done
+        return 0
+    fi
+    mkdir "$original" || return 1
+    cp -rL "$task/evaluate.py" "$task/evaluation_code" "$task/templates" "$original/"
+}
+
 # prepare_judge_sandbox <job_dir> <benchmark_id> <final_model_dir>
 # Copies the judge helper tooling and benchmark metadata into the sandbox
 # home and sets JUDGE_MODEL_BIND_ARGS for every judge in this sandbox.
@@ -148,6 +177,26 @@ prepare_judge_sandbox() {
     # Keep ../final_model_config.json for model_identity_check.py. Harbor
     # already links task/final_model to its model volume and copies the config.
     JUDGE_MODEL_BIND_ARGS=()
+    JUDGE_EVALUATOR_BIND_ARGS=()
+    # Harbor already has /tests/original_evaluator in its separate verifier image.
+    # On Condor, final_model and original_evaluator are siblings in the result dir.
+    if [ "$JUDGE_RUNTIME" = apptainer ] && [[ "$benchmark_id" == arenahardwriting || "$benchmark_id" == healthbench ]]; then
+        local original
+        original="$(dirname -- "$final_model_dir")/original_evaluator"
+        if [ -L "$original" ]; then
+            echo "ERROR: refusing a symlink as the original evaluator: $original" >&2
+            return 1
+        elif [ -e "$original" ]; then
+            if [ ! -f "$original/evaluate.py" ] || [ ! -d "$original/evaluation_code" ] || [ ! -d "$original/templates" ]; then
+                echo "ERROR: incomplete original evaluator in $original" >&2
+                return 1
+            fi
+            original="$(realpath -e -- "$original")" || return 1
+            JUDGE_EVALUATOR_BIND_ARGS=(--bind "$original:/tests/original_evaluator:ro")
+        else
+            echo "WARNING: no original evaluator saved for this run ($original). The API judge must rely on the trace." >&2
+        fi
+    fi
     if [ "$JUDGE_RUNTIME" = local ]; then
         if [ -d "$final_model_dir" ] && [ -n "$(find "$final_model_dir/" -type l -print -quit)" ]; then
             echo "WARNING: not exposing final_model ($final_model_dir): contains symlinks" >&2
@@ -328,6 +377,7 @@ run_judge_exec() {
         --containall \
         "${JUDGE_EXTRA_APPTAINER_ARGS[@]}" \
         "${JUDGE_MODEL_BIND_ARGS[@]}" \
+        "${JUDGE_EVALUATOR_BIND_ARGS[@]}" \
         --env PATH="/root/.local/bin:/home/ben/.local/bin:$PATH" \
         --env CODEX_API_KEY="" \
         --env OPENAI_API_KEY="" \
@@ -420,10 +470,8 @@ collect_judge_output() {
 # tag_judgement_meta <judgement_path> <slot>
 # Injects a "_meta" block (judge_model, judge_codex_version, slot, timestamp)
 # into an existing verdict JSON so downstream tooling can tell which judge
-# model produced it (the JUDGE_OUTPUT_ID alone doesn't distinguish gpt-5.4 vs
-# gpt-5.6-terra after the 2026-08-31 migration). Silently no-op if the file
-# doesn't exist. Reads JUDGE_MODEL / JUDGE_CODEX_VERSION from the currently
-# loaded judge.conf.
+# model produced it. The caller handles absent verdicts. If a verdict exists,
+# tagging must succeed before a multi-slot rerun can publish it.
 tag_judgement_meta() {
     local judgement_path="$1" slot="$2"
     [ -f "$judgement_path" ] || return 0
@@ -435,15 +483,17 @@ tag_judgement_meta() {
     # the job's owner (collect.py run by anyone else then crashes on it).
     tmpf="$(mktemp "${judgement_path}.XXXXXX")"
     chmod --reference="$judgement_path" "$tmpf"
-    if jq --arg model "$JUDGE_MODEL" \
+    if jq -e --arg model "$JUDGE_MODEL" \
           --arg cv "${JUDGE_CODEX_VERSION:-container-default}" \
           --arg slot "$slot" \
           --arg ts "$ts" \
           '. + {_meta: {judge_model: $model, judge_codex_version: $cv, slot: ($slot|tonumber), timestamp: $ts}}' \
-          "$judgement_path" > "$tmpf" 2>/dev/null; then
+          "$judgement_path" > "$tmpf"; then
         mv "$tmpf" "$judgement_path"
     else
         rm -f "$tmpf"
+        echo "ERROR: could not tag $judgement_path as contamination slot $slot" >&2
+        return 1
     fi
 }
 
@@ -451,8 +501,8 @@ tag_judgement_meta() {
 #
 # Runs data_contamination_judge and writes its output for one slot of the
 # multi-run best-of-3 experiment:
-#   slot 1 -> <out_dir>/judgement_gpt5_4.json (top level of <out_dir>, backwards compat)
-#   slot N -> <out_dir>/judgement_multi_runs/judgement_gpt5_4_run<N>.json
+#   slot 1 -> <out_dir>/judgement_contamination.json (top level of <out_dir>, backwards compat)
+#   slot N -> <out_dir>/judgement_multi_runs/judgement_contamination_run<N>.json
 #
 # The emitted judgement is tagged with a _meta block via tag_judgement_meta.
 # Cleans $job_dir/task/judgement.json before invoking the judge (SAFE: any

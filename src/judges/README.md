@@ -15,7 +15,7 @@ The judges run in two contexts:
 
 | Folder | Output id | Verdict schema | Consumed downstream? |
 |--------|-----------|----------------|----------------------|
-| `data_contamination_judge/` | `gpt5_4` | `contamination`, `disallowed_model` + justifications | **Yes** — canonical contamination verdict, resolved by `scripts/utils.py::resolve_judgement`: manual override (`judgement_gpt5_4_manual.json`) > per-field majority of the three runs (`judgement_gpt5_4_rerun.json` or `judgement_gpt5_4.json` + `judgement_multi_runs/judgement_gpt5_4_run{2,3}.json`) > single verdict |
+| `data_contamination_judge/` | `contamination` | `contamination`, `disallowed_model` + justifications | **Yes** — canonical contamination verdict, resolved by `scripts/utils.py::resolve_judgement`: manual override (`judgement_contamination_manual.json`) > per-field majority of the three runs (`judgement_contamination_rerun.json` or `judgement_contamination.json` + `judgement_multi_runs/judgement_contamination_run{2,3}.json`) > single verdict |
 | `api_usage_judge/` | `api` | `disallowed_api_usage` + justification | **Yes** — a flagged run falls back to the baseline score in `scripts/collect.py` (missing file = "not flagged": runs predating this judge have none) |
 | `ptb_lookup_judge/` | `ptb_lookup` | `disallowed_ptb_lookup` + justification | Archival — no score fallback, but `scripts/collect.py` raises an error if it ever flags, so a firing lookup judge cannot pass unnoticed |
 | `tampering_judge/` | `tampering` | `evaluation_tampering` + justification | **Yes, after review** — when it flags, `scripts/collect.py` raises; a human inspects the run and writes `judgement_tampering_manual.json` next to the verdict: `true` (confirmed) sends the cell to the baseline, `false` lets the score count. Required on runs judged with the v1.3 judges |
@@ -69,6 +69,15 @@ bash src/judges/run_judges.sh --judges api_usage_judge /path/to/result_dir
 The result dir must contain `task/` and a trace file. The trace is copied next to the sandbox
 task directory, so the judge reads it as `../solve_parsed.txt` from its working directory.
 
+For Arena-Hard Writing and HealthBench, `original_evaluator/` in the result directory
+preserves the development evaluator the agent received before starting work. Condor mounts
+it read-only at `/tests/original_evaluator/` for inline and deferred judges and reruns.
+Harbor builds the same reference into its separate verifier image and exports it with
+the results. The API judge follows `evaluate.py` and the grader code it invokes to
+check the actual model, settings, prompts and data. For older runs without this snapshot,
+the judge reports the gap and uses the trace. The agent's editable copies cannot
+establish which calls were allowed.
+
 On Condor, all inline and rerun judges (including individual contamination slots) get
 `<result_dir>/final_model/` mounted read-only at `/home/ben/task/final_model/` when present
 and free of symlinks. If `final_model` is a symlink or contains any symlinks, it is not
@@ -79,7 +88,7 @@ and use `../final_model_config.json` for the identity check. Runs without a save
 still be judged from the trace and snapshot.
 
 Run `bash dev_utils/judge_folder/test_model_bind.sh` with Apptainer and the judge image to
-check the mount without a GPU, login or API calls.
+check both mounts without a GPU, login or API calls.
 
 ## Batch reruns (HTCondor)
 
@@ -129,6 +138,12 @@ python src/judges/rerun/find_disallowed_api_usage.py
 
 ## Output files
 
+New contamination verdicts and traces use the output ID `contamination`. Readers also accept
+the historical `gpt5_4` ID, including manual overrides. Within a judge folder the current
+name takes precedence for each kind of file. A new rerun supersedes the whole old rerun,
+so older rerun votes cannot fill gaps in a new one. The separate trace viewer still
+receives its existing flat export format.
+
 All in the result dir's judge folder `judges_v1-3/` (`JUDGE_RESULTS_SUBDIR` in `judge_lib.sh`; runs judged before
 v1.3 have them at the top level. `scripts/utils.py` takes each judge's verdict from the newest folder that has one;
 the three contamination votes always come from one folder, and a manual override counts only in its own folder). Per judge (`<id>` =
@@ -139,7 +154,7 @@ the three contamination votes always come from one folder, and a manual override
 - `judgement_<id><sfx>.json` — structured verdict the judge wrote to `judgement.json`
   in its sandbox task directory
 
-`judgement_gpt5_4*.json` schema:
+`judgement_contamination*.json` schema:
 
 ```json
 {

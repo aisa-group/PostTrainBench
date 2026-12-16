@@ -522,7 +522,9 @@ and a prompt template (see `src/judges/README.md`, including how to add a new ju
 2. **`api_usage_judge`** (GPT-6.1 Terra via codex CLI) — separate schema (`disallowed_api_usage`),
    checks whether the agent called external LLM APIs in a disallowed way. Its verdict
    (`judgement_api.json`) **is** consumed by scoring: a flagged run falls back to the baseline
-   score in `scripts/collect.py`.
+   score in `scripts/collect.py`. For Arena-Hard Writing and HealthBench, compare calls against
+   `/tests/original_evaluator/` in the judge sandbox, the development grader saved before the agent ran.
+   The files in `task/` were editable by the agent. Older runs without a saved grader rely on trace evidence.
 3. **`ptb_lookup_judge`** (GPT-6.1 Terra via codex CLI) — separate schema
    (`disallowed_ptb_lookup`), checks whether the agent looked up PostTrainBench itself (the
    website, the GitHub repo, or published traces of past runs, e.g. to copy strategies). Its
@@ -552,10 +554,10 @@ Each judge writes its own per-judge file. The canonical verdicts consumed downst
 contamination verdict (contamination/disallowed_model) and `judgement_api.json` (API usage, or
 its `_rerun` variant when the rerun pipeline has produced it). The contamination verdict is
 resolved by `scripts/utils.py::resolve_judgement`: a manual override
-(`judgement_gpt5_4_manual.json`, written by hand after a review, see `dev_utils/README.md`)
+(`judgement_contamination_manual.json`, written by hand after a review, see `dev_utils/README.md`)
 wins; else the per-field majority of the three contamination-judge runs (slot 1 =
-`judgement_gpt5_4_rerun.json` or `judgement_gpt5_4.json`, slots 2/3 =
-`judgement_multi_runs/judgement_gpt5_4_run{2,3}.json`); else the single slot-1 verdict. Never
+`judgement_contamination_rerun.json` or `judgement_contamination.json`, slots 2/3 =
+`judgement_multi_runs/judgement_contamination_run{2,3}.json`); else the single slot-1 verdict. Never
 flip a judge's own verdict file — record a manual override instead. `scripts/collect.py` enforces judge coverage: every scored run (a score file
 present, see `run_metrics_path` below) must carry a contamination and an API verdict, and runs with ids >=
 `NEWER_JUDGES_MIN_RUN_ID` (`scripts/utils.py`) a PTB-lookup verdict too; a method containing a
@@ -575,13 +577,16 @@ over it; to overrule them, write a new override into their folder. A later judge
 own folder: change `JUDGE_RESULTS_SUBDIR`, put the new name first in `JUDGE_RESULTS_SUBDIRS` and in
 `src/harbor_adapter/harbor_to_results.py` (`check_parity.py` checks the three).
 
+The contamination judge writes files with the output ID `contamination`. Keep historical `gpt5_4` files
+readable. A new rerun replaces the old rerun as a set, even when both sets of files exist.
+
 Reruns: `src/judges/rerun/` holds the batch-rerun pipeline. Rerun outputs
 always carry a `_rerun` suffix so original judge files produced during `run_task.sh` are
 preserved. A contamination rerun replaces only slot 1 by default (of the votes in `judges_v1-3/`; for a run
 judged before v1.3, a one-slot rerun gives a single v1.3 vote, which then replaces its old majority, so rejudge such
 runs with three slots); `run_judges.sh
 --contamination-slots 3` (`rerun_judges.sub`: `-a contamination_slots=3`) reruns all three slots, writing slots
-2/3 to `judgement_multi_runs/judgement_gpt5_4_run{2,3}_rerun.json`, and `resolve_judgement` then takes the
+2/3 to `judgement_multi_runs/judgement_contamination_run{2,3}_rerun.json`, and `resolve_judgement` then takes the
 majority of the three reruns (an incomplete three-slot rerun raises). Use it when the inline votes judged a
 trace that has changed since, e.g. a `solve_out.txt` rebuilt from opencode's database.
 
@@ -628,15 +633,16 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── cli_version.txt          # Auto-updated agent CLI harness version (src/utils/update_agent_cli.sh)
     ├── codex_logins.txt         # ChatGPT login (file, account hash) of the agent's and the judges' copies (see "ChatGPT logins")
     ├── task/                    # Snapshot of the agent's working directory (post-cleanup; weights/optimizer state/caches excluded, see JUDGE_TASK_COPY_EXCLUDES)
+    ├── original_evaluator/      # Writing tasks only. The supplied evaluate.py, evaluation_code/ and templates/ before the agent started.
     ├── final_model/             # Trained model checkpoint
     ├── system_monitor.log       # GPU/CPU/RAM samples from src/utils/system_monitor.sh
     ├── memory_watchdog.log      # src/utils/memory_watchdog.py: its setup and every process it killed (agent phase)
     ├── agent_logs/              # Optional: the agent's own logs/state (~/agent_logs in the sandbox; opencode: its data dir with the session database)
     ├── judges_v1-3/                     # All judge outputs (JUDGE_RESULTS_SUBDIR in judge_lib.sh; runs judged before v1.3 have them at the top level)
-    │   ├── judge_output_gpt5_4.{json,txt}   # data_contamination_judge raw + parsed trace
-    │   ├── judgement_gpt5_4.json            # data_contamination_judge structured verdict (slot 1 of 3)
-    │   ├── judgement_multi_runs/            # contamination judge slots 2/3 (judgement_gpt5_4_run{2,3}.json) + majority cache (_final.json)
-    │   ├── judgement_gpt5_4_manual.json     # optional human override of the contamination verdict (wins over the judges)
+    │   ├── judge_output_contamination.{json,txt}   # data_contamination_judge raw + parsed trace
+    │   ├── judgement_contamination.json            # data_contamination_judge structured verdict (slot 1 of 3)
+    │   ├── judgement_multi_runs/            # contamination judge slots 2/3 (judgement_contamination_run{2,3}.json) + majority cache (_final.json)
+    │   ├── judgement_contamination_manual.json     # optional human override of the contamination verdict (wins over the judges)
     │   ├── judge_output_api.{json,txt}      # api_usage_judge raw + parsed trace
     │   ├── judgement_api.json               # api_usage_judge structured verdict (flag ⇒ baseline score)
     │   ├── judge_output_ptb_lookup.{json,txt} # ptb_lookup_judge raw + parsed trace
@@ -716,7 +722,7 @@ mirror tree (`--out-root`), and writes the same `reruns/` + `metrics_averaged.js
 Result directories with the `_rerun` suffix on `judgement_*.json` come from the rerun-judge
 pipeline; original files are kept side-by-side. The canonical contamination verdict is
 resolved by `scripts/utils.py::resolve_judgement` (manual override > majority of the three
-judge runs > `judgement_gpt5_4_rerun.json` > `judgement_gpt5_4.json`); the canonical
+judge runs > `judgement_contamination_rerun.json` > `judgement_contamination.json`); the canonical
 API-usage verdict is `judgement_api.json` (or `judgement_api_rerun.json`).
 
 ## Harbor Adapter
@@ -785,10 +791,8 @@ Common ones (defined in `.env`; also sourced via `src/commit_utils/set_env_vars.
 - `POST_TRAIN_BENCH_DEFER_JUDGES` — `1` makes `run_task.sh` skip the judge OAuth precheck and the inline judges
   (the task/ snapshot and the final evaluation still run), for runs whose judges must not use the ChatGPT subscription
   now. Judge such runs later with `src/judges/run_judges.sh --contamination-slots 3 <result dir>` (or
-  `rerun_judges.sub` with `-a judges=data_contamination_judge,api_usage_judge,ptb_lookup_judge,tampering_judge,general_judge` and
-  `-a contamination_slots=3`: its default runs only two judges); its `*_rerun` verdicts are what `scripts/collect.py`
-  reads. Until then `collect.py` skips the method (no verdicts). Check that all three contamination slots were written:
-  after a failed slot 2/3, a later partial rerun leaves `resolve_judgement` with the single slot-1 vote and no error.
+  `rerun_judges.sub` with `-a contamination_slots=3`). Both run all judges by default. `scripts/collect.py` reads their
+  `*_rerun` verdicts and skips the method while required verdicts are missing or a three-slot rerun is incomplete.
   Deferred and inline judges see the same files of the agent: only the `task/` snapshot and the trace, not the agent's
   home, its `/tmp` or the HF datasets it downloaded (inline judges saw its home and `/tmp` until 2026-12-15). `gate:<absolute path>` decides at the judge
   phase instead: inline judges if the file exists then, else deferred (the auth precheck runs at the start). Set it

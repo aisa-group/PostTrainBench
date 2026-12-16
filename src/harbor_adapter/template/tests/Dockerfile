@@ -98,6 +98,7 @@ RUN rm -f /tests/Dockerfile \
           /tests/entrypoint.sh \
           /tests/system_monitor.sh \
           /tests/requirements-direct.txt && \
-    chmod +x /tests/test.sh
+    chmod +x /tests/test.sh && \
+    if [ -d /tests/original_evaluator ]; then chmod -R a+rX,go-w /tests/original_evaluator; fi
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

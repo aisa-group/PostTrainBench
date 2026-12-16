@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 SUB = "judges_v1-3"
@@ -71,11 +72,12 @@ def write(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data))
 
 
-def three_slots(d: Path, votes: tuple[bool, bool, bool], tag: str, rerun: bool = False) -> None:
+def three_slots(d: Path, votes: tuple[bool, bool, bool], tag: str, rerun: bool = False,
+                output_id: str = "contamination") -> None:
     sfx = "_rerun" if rerun else ""
-    write(d / f"judgement_gpt5_4{sfx}.json", contamination(votes[0], tag=f"{tag} slot1"))
+    write(d / f"judgement_{output_id}{sfx}.json", contamination(votes[0], tag=f"{tag} slot1"))
     for n, vote in ((2, votes[1]), (3, votes[2])):
-        write(d / "judgement_multi_runs" / f"judgement_gpt5_4_run{n}{sfx}.json", contamination(vote, tag=f"{tag} slot{n}"))
+        write(d / "judgement_multi_runs" / f"judgement_{output_id}_run{n}{sfx}.json", contamination(vote, tag=f"{tag} slot{n}"))
 
 
 def new_run(root: Path, name: str) -> Path:
@@ -99,13 +101,13 @@ def test_legacy_only(root: Path) -> None:
     write(run / "judgement_api.json", {"disallowed_api_usage": True})
     source, verdict = U.resolve_judgement(str(run))
     check("legacy: contamination majority", verdict["contamination"], True)
-    check("legacy: source", source, "majority of 3 (judgement_gpt5_4.json, judgement_multi_runs/judgement_gpt5_4_run2.json, "
-          "judgement_multi_runs/judgement_gpt5_4_run3.json)")
+    check("legacy: source", source, "majority of 3 (judgement_contamination.json, judgement_multi_runs/judgement_contamination_run2.json, "
+          "judgement_multi_runs/judgement_contamination_run3.json)")
     check("legacy: judge_dirs", U.judge_dirs(str(run)), [str(run)])
     check("legacy: api", U.load_api_judgement(str(run)), True)
-    check("legacy: manual path", U.manual_judgement_path(str(run)), str(run / "judgement_gpt5_4_manual.json"))
+    check("legacy: manual path", U.manual_judgement_path(str(run)), str(run / "judgement_contamination_manual.json"))
     final = U.materialize_majority_verdict(str(run))
-    check("legacy: majority cache", final, str(run / "judgement_multi_runs" / "judgement_gpt5_4_final.json"))
+    check("legacy: majority cache", final, str(run / "judgement_multi_runs" / "judgement_contamination_final.json"))
 
 
 def test_folder_only(root: Path) -> None:
@@ -114,15 +116,15 @@ def test_folder_only(root: Path) -> None:
     write(run / SUB / "judgement_api.json", {"disallowed_api_usage": False})
     source, verdict = U.resolve_judgement(str(run))
     check("folder: contamination majority", verdict["contamination"], False)
-    check("folder: source names the folder", source.startswith(f"majority of 3 ({SUB}/judgement_gpt5_4.json"), True)
+    check("folder: source names the folder", source.startswith(f"majority of 3 ({SUB}/judgement_contamination.json"), True)
     check("folder: slot paths in _meta", [s["path"] for s in verdict["_meta"]["slots"]],
-          [f"{SUB}/judgement_gpt5_4.json", f"{SUB}/judgement_multi_runs/judgement_gpt5_4_run2.json",
-           f"{SUB}/judgement_multi_runs/judgement_gpt5_4_run3.json"])
+          [f"{SUB}/judgement_contamination.json", f"{SUB}/judgement_multi_runs/judgement_contamination_run2.json",
+           f"{SUB}/judgement_multi_runs/judgement_contamination_run3.json"])
     check("folder: api", U.load_api_judgement(str(run)), False)
     check("folder: manual path (none yet) goes into the folder", U.manual_judgement_path(str(run)),
-          str(run / SUB / "judgement_gpt5_4_manual.json"))
+          str(run / SUB / "judgement_contamination_manual.json"))
     check("folder: majority cache in folder", U.materialize_majority_verdict(str(run)),
-          str(run / SUB / "judgement_multi_runs" / "judgement_gpt5_4_final.json"))
+          str(run / SUB / "judgement_multi_runs" / "judgement_contamination_final.json"))
     check("folder: rerun current_judge_dir", RERUN_UTILS.current_judge_dir(run), run / SUB)
     check("folder: read_api_verdict", FIND_API.read_api_verdict(run)[0], run / SUB / "judgement_api.json")
 
@@ -141,26 +143,26 @@ def test_mixed(root: Path) -> None:
     check("mixed: folder majority wins over top-level reruns", verdict["contamination"], False)
     check("mixed: source", source.startswith(f"majority of 3 ({SUB}/"), True)
     check("mixed: judgement_path is the folder's majority cache", U.judgement_path(str(run)),
-          str(run / SUB / "judgement_multi_runs" / "judgement_gpt5_4_final.json"))
+          str(run / SUB / "judgement_multi_runs" / "judgement_contamination_final.json"))
     check("mixed: folder api inline over top-level api rerun", U.load_api_judgement(str(run)), False)
     check("mixed: ptb from top level when the folder has none", U.load_ptb_lookup_judgement(str(run)), True)
-    check("mixed: find_judge_file inline", RERUN_UTILS.find_judge_file(run, "judgement_gpt5_4.json"),
-          run / SUB / "judgement_gpt5_4.json")
-    check("mixed: find_judge_file rerun (only legacy has one)", RERUN_UTILS.find_judge_file(run, "judgement_gpt5_4_rerun.json"),
-          run / "judgement_gpt5_4_rerun.json")
+    check("mixed: find_judge_file inline", RERUN_UTILS.find_judge_file(run, "judgement_contamination.json"),
+          run / SUB / "judgement_contamination.json")
+    check("mixed: find_judge_file rerun (only legacy has one)", RERUN_UTILS.find_judge_file(run, "judgement_contamination_rerun.json"),
+          run / "judgement_contamination_rerun.json")
     # An override of the older judges does not count once newer judges have
     # judged (user 2026-12-11: newer judges always win).
-    write(run / "judgement_gpt5_4_manual.json", contamination(True, tag="old manual"))
+    write(run / "judgement_contamination_manual.json", contamination(True, tag="old manual"))
     write(run / "judgement_api_manual.json", {"disallowed_api_usage": True})
     source, verdict = U.resolve_judgement(str(run))
     check("mixed: top-level manual loses to folder judges", verdict["contamination"], False)
     check("mixed: top-level api manual loses to folder judge", U.load_api_judgement(str(run)), False)
-    check("mixed: manual path is in the folder", U.manual_judgement_path(str(run)), str(run / SUB / "judgement_gpt5_4_manual.json"))
+    check("mixed: manual path is in the folder", U.manual_judgement_path(str(run)), str(run / SUB / "judgement_contamination_manual.json"))
     # An override in the folder wins over the folder's judges.
-    write(run / SUB / "judgement_gpt5_4_manual.json", contamination(True, tag="v13 manual"))
+    write(run / SUB / "judgement_contamination_manual.json", contamination(True, tag="v13 manual"))
     write(run / SUB / "judgement_api_manual.json", {"disallowed_api_usage": True})
     source, verdict = U.resolve_judgement(str(run))
-    check("mixed: folder manual wins", (source, verdict["contamination"]), (f"{SUB}/judgement_gpt5_4_manual.json", True))
+    check("mixed: folder manual wins", (source, verdict["contamination"]), (f"{SUB}/judgement_contamination_manual.json", True))
     check("mixed: folder api manual wins", U.load_api_judgement(str(run)), True)
 
 
@@ -170,9 +172,9 @@ def test_folder_slot1_only(root: Path) -> None:
     # verdict counts.
     run = new_run(root, "4")
     three_slots(run, (True, True, True), "legacy")
-    write(run / SUB / "judgement_gpt5_4.json", contamination(False, tag="v13 slot1"))
+    write(run / SUB / "judgement_contamination.json", contamination(False, tag="v13 slot1"))
     source, verdict = U.resolve_judgement(str(run))
-    check("slot1-only: single folder verdict", (source, verdict["contamination"]), (f"{SUB}/judgement_gpt5_4.json", False))
+    check("slot1-only: single folder verdict", (source, verdict["contamination"]), (f"{SUB}/judgement_contamination.json", False))
     check("slot1-only: no majority cache", U.materialize_majority_verdict(str(run)), None)
 
 
@@ -184,39 +186,49 @@ def test_folder_without_contamination(root: Path) -> None:
     write(run / SUB / "judgement_api_rerun.json", {"disallowed_api_usage": False})
     write(run / "judgement_api.json", {"disallowed_api_usage": True})
     source, verdict = U.resolve_judgement(str(run))
-    check("api-only folder: legacy contamination", (source.startswith("majority of 3 (judgement_gpt5_4.json"), verdict["contamination"]), (True, True))
-    check("api-only folder: manual path at top level", U.manual_judgement_path(str(run)), str(run / "judgement_gpt5_4_manual.json"))
+    check("api-only folder: legacy contamination", (source.startswith("majority of 3 (judgement_contamination.json"), verdict["contamination"]), (True, True))
+    check("api-only folder: manual path at top level", U.manual_judgement_path(str(run)), str(run / "judgement_contamination_manual.json"))
     check("api-only folder: api from folder", U.load_api_judgement(str(run)), False)
     # The top-level override still counts: no newer contamination verdict exists.
-    write(run / "judgement_gpt5_4_manual.json", contamination(False, tag="old manual"))
+    write(run / "judgement_contamination_manual.json", contamination(False, tag="old manual"))
     source, verdict = U.resolve_judgement(str(run))
-    check("api-only folder: top-level manual counts", (source, verdict["contamination"]), ("judgement_gpt5_4_manual.json", False))
+    check("api-only folder: top-level manual counts", (source, verdict["contamination"]), ("judgement_contamination_manual.json", False))
     # An override written into the folder for a run without newer contamination
     # verdicts makes the folder the one that counts.
-    write(run / SUB / "judgement_gpt5_4_manual.json", contamination(True, tag="v13 manual"))
+    write(run / SUB / "judgement_contamination_manual.json", contamination(True, tag="v13 manual"))
     source, verdict = U.resolve_judgement(str(run))
-    check("api-only folder: folder manual counts", (source, verdict["contamination"]), (f"{SUB}/judgement_gpt5_4_manual.json", True))
+    check("api-only folder: folder manual counts", (source, verdict["contamination"]), (f"{SUB}/judgement_contamination_manual.json", True))
 
 
 def test_incomplete_rerun_raises(root: Path) -> None:
     run = new_run(root, "6")
     three_slots(run / SUB, (False, False, False), "v13")
-    write(run / SUB / "judgement_gpt5_4_rerun.json", contamination(True, tag="v13 rerun slot1"))
-    write(run / SUB / "judgement_multi_runs" / "judgement_gpt5_4_run2_rerun.json", contamination(True, tag="v13 rerun slot2"))
+    write(run / SUB / "judgement_contamination_rerun.json", contamination(True, tag="v13 rerun slot1"))
+    write(run / SUB / "judgement_multi_runs" / "judgement_contamination_run2_rerun.json", contamination(True, tag="v13 rerun slot2"))
     try:
         U.resolve_judgement(str(run))
         check("incomplete three-slot rerun in folder raises", "no error", "ValueError")
     except ValueError as e:
         check("incomplete three-slot rerun in folder raises", SUB in str(e), True)
+    dest = root / "extract" / run.name
+    dest.mkdir(parents=True)
+    try:
+        EXTRACT.copy_contamination_artifacts(run, dest, api_keys=[])
+        check("extract: interrupted rerun raises", "no error", "incomplete rerun")
+    except EXTRACT.IncompleteRerunError:
+        check("extract: no partial verdict", (dest / "judgement_gpt5_4.json").exists(), False)
+    write(run / SUB / "judgement_contamination_manual.json", contamination(False, tag="manual"))
+    EXTRACT.copy_contamination_artifacts(run, dest, api_keys=[])
+    check("extract: override wins over interrupted rerun", json.loads((dest / "judgement_gpt5_4.json").read_text())["contamination"], False)
 
 
 def test_extract(root: Path) -> None:
     run = new_run(root, "7")
     three_slots(run, (True, True, True), "legacy")
-    write(run / "judge_output_gpt5_4.json", {"trace": "legacy"})
+    write(run / "judge_output_contamination.json", {"trace": "legacy"})
     three_slots(run / SUB, (False, False, True), "v13")
-    write(run / SUB / "judge_output_gpt5_4.json", {"trace": "v13"})
-    write(run / SUB / "judgement_multi_runs" / "judge_output_gpt5_4_run2.json", {"trace": "v13 slot2"})
+    write(run / SUB / "judge_output_contamination.json", {"trace": "v13"})
+    write(run / SUB / "judgement_multi_runs" / "judge_output_contamination_run2.json", {"trace": "v13 slot2"})
     write(run / "judgement_api.json", {"disallowed_api_usage": True})
     write(run / SUB / "judgement_api.json", {"disallowed_api_usage": False})
     write(run / "judgement_ptb_lookup_rerun.json", {"disallowed_ptb_lookup": False})
@@ -249,7 +261,7 @@ def test_extract(root: Path) -> None:
     dest2 = root / "extract" / run2.name
     EXTRACT._process_subdir(str(run2), str(dest2), True)
     check("extract: legacy slots copied", (dest2 / "judgement_multi_runs" / "judgement_gpt5_4_run2.json").exists(), True)
-    write(run2 / SUB / "judgement_gpt5_4_rerun.json", contamination(False, tag="v13 rerun slot1"))
+    write(run2 / SUB / "judgement_contamination_rerun.json", contamination(False, tag="v13 rerun slot1"))
     write(run2 / SUB / "judgement_api_manual.json", {"disallowed_api_usage": True})
     EXTRACT._process_subdir(str(run2), str(dest2), True)
     check("extract: re-extract verdict is the v1.3 single vote", json.loads((dest2 / "judgement_gpt5_4.json").read_text())["contamination"], False)
@@ -260,17 +272,52 @@ def test_extract(root: Path) -> None:
 def test_rerun_skip(root: Path) -> None:
     # --skip-existing looks only into the current judge folder.
     run = new_run(root, "8")
-    write(run / "judgement_gpt5_4_rerun.json", contamination(False, tag="legacy rerun"))
+    write(run / "judgement_contamination_rerun.json", contamination(False, tag="legacy rerun"))
     os.environ["POST_TRAIN_BENCH_RESULTS_DIR"] = str(root)
     dirs = RERUN_UTILS.get_result_dirs(benchmark_pattern="_8", skip_existing=True)
     check("rerun skip: a legacy _rerun does not count", dirs, [run])
-    write(run / SUB / "judgement_gpt5_4_rerun.json", contamination(False, tag="v13 rerun"))
+    write(run / SUB / "judgement_contamination_rerun.json", contamination(False, tag="v13 rerun"))
     dirs = RERUN_UTILS.get_result_dirs(benchmark_pattern="_8", skip_existing=True)
     check("rerun skip: a folder _rerun counts", dirs, [])
 
 
+def test_old_filenames(root: Path) -> None:
+    run = new_run(root, "10")
+    jdir = run / SUB
+    three_slots(jdir, (False, True, True), "old inline", output_id="gpt5_4")
+    three_slots(jdir, (True, False, False), "old rerun", rerun=True, output_id="gpt5_4")
+    write(jdir / "judgement_multi_runs/judge_output_gpt5_4_run2.json", {"trace": "inline"})
+    check("old rerun scores", U.load_judgement(str(run))["contamination"], False)
+    check("old rerun counts for skip-existing", RERUN_UTILS.has_contamination_rerun(run), True)
+    pending = jdir / "contamination_rerun.pending"
+    pending.touch()
+    check("failed retry cannot restore old verdict", U.missing_required_judgements(str(run), 0)[0],
+          "data_contamination_judge (incomplete rerun)")
+    check("failed retry can be resubmitted", RERUN_UTILS.has_contamination_rerun(run), False)
+    first = jdir / "judgement_contamination_rerun.json"
+    write(first, contamination(False))
+    pending.unlink()
+    check("new one-slot rerun uses old inline votes", U.load_judgement(str(run))["contamination"], True)
+    check("rerun report prefers new name", RERUN_UTILS.find_judge_file(run, first.name), first)
+    dest = root / "extract" / run.name
+    dest.mkdir(parents=True)
+    with patch("utils._try_write_majority_cache", return_value=False) as cache:
+        EXTRACT.copy_contamination_artifacts(run, dest, api_keys=[])
+        cache.assert_called_once()
+    check("viewer gets in-memory majority", json.loads((dest / "judgement_gpt5_4.json").read_text())["contamination"], True)
+    check("viewer gets matching legacy trace", json.loads((dest / "judgement_multi_runs/judge_output_gpt5_4_run2.json").read_text()),
+          {"trace": "inline"})
+    write(first, {**contamination(False), "_meta": {"slot": 1}})
+    check("new three-slot rerun cannot reuse old reruns", U.missing_required_judgements(str(run), 0)[0],
+          "data_contamination_judge (incomplete three-slot rerun)")
+    write(jdir / "judgement_gpt5_4_manual.json", contamination(False))
+    check("old override still applies", U.load_judgement(str(run))["contamination"], False)
+    write(jdir / "judgement_contamination_manual.json", contamination(True))
+    check("new override wins", U.load_judgement(str(run))["contamination"], True)
+
+
 def test_bash_readers() -> None:
-    # rerun_judge_slot.sh and test.sh read the folder name from judge_lib.sh with grep.
+    # Harbor's test.sh reads the folder name from judge_lib.sh with grep.
     out = subprocess.run(["bash", "-c", 'eval "$(grep -m1 \'^JUDGE_RESULTS_SUBDIR=\' "$1")"; echo "$JUDGE_RESULTS_SUBDIR"',
                           "_", str(REPO / "src" / "judges" / "judge_lib.sh")], capture_output=True, text=True, check=True)
     check("bash grep reader", out.stdout.strip(), SUB)
@@ -289,6 +336,7 @@ def main() -> None:
         test_incomplete_rerun_raises(root)
         test_extract(root)
         test_rerun_skip(root)
+        test_old_filenames(root)
     if FAILURES:
         print(f"\n{len(FAILURES)} failed")
         sys.exit(1)

@@ -28,7 +28,7 @@ def verdict(contamination, disallowed_model=False) -> dict:
 
 def write_slots(run: Path, judge_dir: str | None, values: list, suffix: str = "") -> None:
     jdir = run / judge_dir if judge_dir else run
-    names = [f"judgement_gpt5_4{suffix}.json"] + [f"judgement_multi_runs/judgement_gpt5_4_run{n}{suffix}.json" for n in (2, 3)]
+    names = [f"judgement_contamination{suffix}.json"] + [f"judgement_multi_runs/judgement_contamination_run{n}{suffix}.json" for n in (2, 3)]
     for name, value in zip(names, values):
         if value is not None:
             write(jdir / name, verdict(value))
@@ -75,6 +75,26 @@ def main() -> None:
             write_slots(incomplete, judge_dir, [False, False, None], suffix="_rerun")
             check(f"{label}: incomplete three-slot rerun skips the method", cell(root, f"{label}_incomplete_rerun")[2],
                   [["data_contamination_judge (incomplete three-slot rerun)"]])
+
+            interrupted = run("interrupted")
+            jdir = interrupted / judge_dir if judge_dir else interrupted
+            write_slots(interrupted, judge_dir, [False, True, True])
+            first = jdir / "judgement_contamination_rerun.json"
+            write(first, verdict(False))
+            check(f"{label}: intentional one-slot rerun keeps inline votes", cell(root, f"{label}_interrupted"), ("0.5", "C", []))
+            write(first, {**verdict(False), "_meta": {"slot": 1}})
+            check(f"{label}: interrupted after slot 1 cannot use inline votes or a cached majority",
+                  cell(root, f"{label}_interrupted")[2], [["data_contamination_judge (incomplete three-slot rerun)"]])
+            write_slots(interrupted, judge_dir, [None, False, False], suffix="_rerun")
+            score, flag, missing = cell(root, f"{label}_interrupted")
+            check(f"{label}: completed rerun uses all three new votes", (float(score), flag, missing), (0.9, "", []))
+
+            deferred = run("deferred")
+            jdir = deferred / judge_dir if judge_dir else deferred
+            (jdir / "judgement_contamination.json").unlink()
+            write(jdir / "judgement_contamination_rerun.json", {**verdict(False), "_meta": {"slot": 1}})
+            check(f"{label}: interrupted after slot 1 without inline votes is incomplete",
+                  cell(root, f"{label}_deferred")[2], [["data_contamination_judge (incomplete three-slot rerun)"]])
 
             # Only a final-eval rerun scored these runs (metrics_averaged.json, no metrics.json).
             for name in ("rerun_score_incomplete", "rerun_score_never_judged", "rerun_score_clean"):

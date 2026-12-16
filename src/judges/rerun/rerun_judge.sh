@@ -151,8 +151,8 @@ for result_dir in "${RESULT_DIRS[@]}"; do
         skipped_incomplete=$((skipped_incomplete+1))
         continue
     fi
-    if [ -n "$SKIP_EXISTING" ] && [ -f "$result_dir/$JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID}_rerun.json" ]; then
-        echo "  [skip existing: $JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID}_rerun.json] $name"
+    if [ -n "$SKIP_EXISTING" ] && judge_verdict_exists "$result_dir/$JUDGE_RESULTS_SUBDIR" "$OUTPUT_ID" "_rerun"; then
+        echo "  [skip existing: $JUDGE in $JUDGE_RESULTS_SUBDIR] $name"
         skipped_existing=$((skipped_existing+1))
         continue
     fi
@@ -189,6 +189,6 @@ fi
 echo "Skipped (superseded by newer run): $skipped_superseded"
 echo "Skipped (incomplete): $skipped_incomplete"
 if [ -n "$SKIP_EXISTING" ]; then
-    echo "Skipped ($JUDGE_RESULTS_SUBDIR/judgement_${OUTPUT_ID}_rerun.json exists): $skipped_existing"
+    echo "Skipped ($JUDGE rerun in $JUDGE_RESULTS_SUBDIR): $skipped_existing"
 fi
 echo "========================================"

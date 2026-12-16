@@ -9,11 +9,11 @@ A method is one directory in the results dir, or several directories that togeth
      aime2026 in old result roots are ignored)
   2. Reads the run's score (utils.run_metrics_path: a final-eval rerun's
      metrics_averaged_exact_match.json > metrics_averaged.json > the run's own
-     metrics.json, which then only keeps the original numbers), the GPT-5.4
+     metrics.json, which then only keeps the original numbers), the
      contamination judgement (resolved by
-     utils.resolve_judgement: manual override judgement_gpt5_4_manual.json >
-     majority of the three judge runs > judgement_gpt5_4_rerun.json >
-     judgement_gpt5_4.json),
+     utils.resolve_judgement: manual override judgement_contamination_manual.json >
+     majority of the three judge runs > judgement_contamination_rerun.json >
+     judgement_contamination.json),
      the API usage judgement (utils.optional_judgement_path: a manual
      judgement_api_manual.json, else judgement_api_rerun.json over
      judgement_api.json; absent for runs predating that judge), the

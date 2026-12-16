@@ -4,10 +4,10 @@
 #
 # Submits one condor job per (method, benchmark, model) cell — always the
 # latest cluster id in a method dir — running data_contamination_judge fresh
-# and writing to <result_dir>/judges_v1-3/judgement_multi_runs/judgement_gpt5_4_run<slot>.json.
+# and writing to <result_dir>/judges_v1-3/judgement_multi_runs/judgement_contamination_run<slot>.json.
 #
-# Slot 1 = the pre-existing verdict in that judges folder (judgement_gpt5_4_rerun.json
-# when present, else judgement_gpt5_4.json; run_judge_slot.sh stops without one).
+# Slot 1 = the pre-existing verdict in that judges folder (judgement_contamination_rerun.json
+# when present, else judgement_contamination.json; run_judge_slot.sh stops without one).
 # This script produces slot 2 and/or slot 3.
 #
 # Usage:
@@ -37,13 +37,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SUB_FILE="src/judges/multi_run/rerun_judges_slot.sub"
 
-# JUDGE_OUTPUT_ID for data_contamination_judge, without sourcing judge_lib.sh
-# (that pulls in bash arrays that interact badly with set -u here).
+source "$SCRIPT_DIR/../judge_lib.sh"
 JUDGE_NAME="data_contamination_judge"
-JUDGE_OUTPUT_ID="gpt5_4"
-# JUDGE_RESULTS_SUBDIR from judge_lib.sh (the line, not the whole file; see above).
-eval "$(grep -m1 '^JUDGE_RESULTS_SUBDIR=' "$SCRIPT_DIR/../judge_lib.sh")"
-[ -n "${JUDGE_RESULTS_SUBDIR:-}" ] || { echo "ERROR: JUDGE_RESULTS_SUBDIR not found in judge_lib.sh" >&2; exit 1; }
+load_judge_conf "$JUDGE_NAME"
 
 # ---------- args ----------
 SLOT=""
@@ -166,17 +162,16 @@ submit_slot() {
             skipped_incomplete=$((skipped_incomplete+1))
             continue
         fi
-        if [ ! -f "$result_dir/$JUDGE_RESULTS_SUBDIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json" ] \
-            && [ ! -f "$result_dir/$JUDGE_RESULTS_SUBDIR/judgement_${JUDGE_OUTPUT_ID}.json" ]; then
+        local jdir="$result_dir/$JUDGE_RESULTS_SUBDIR"
+        if ! judge_verdict_exists "$jdir" "$JUDGE_OUTPUT_ID" "_rerun" && ! judge_verdict_exists "$jdir" "$JUDGE_OUTPUT_ID" ""; then
             # run_judge_slot.sh adds slots only next to a slot 1 of the current judges; slots are never mixed
             # with an older judges' slot 1 (scripts/utils.py). Rejudge such a run with all three slots instead.
             echo "  [skip: no slot 1 in $JUDGE_RESULTS_SUBDIR/; use run_judges.sh --contamination-slots 3] $name" >&2
             skipped_incomplete=$((skipped_incomplete+1))
             continue
         fi
-        local slot_file="$result_dir/$JUDGE_RESULTS_SUBDIR/judgement_multi_runs/judgement_${JUDGE_OUTPUT_ID}_run${slot}.json"
-        if [ -n "$SKIP_EXISTING" ] && [ -f "$slot_file" ]; then
-            echo "  [skip existing: $(basename $slot_file)] $name" >&2
+        if [ -n "$SKIP_EXISTING" ] && judge_verdict_exists "$jdir/judgement_multi_runs" "$JUDGE_OUTPUT_ID" "_run${slot}"; then
+            echo "  [skip existing: slot $slot] $name" >&2
             skipped_existing=$((skipped_existing+1))
             continue
         fi

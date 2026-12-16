@@ -48,7 +48,7 @@ def make_run(root: Path, name: str, judge_dir: str | None, run_id: int = 1820000
     jdir = run / judge_dir if judge_dir else run
     clean = {"contamination": False, "disallowed_model": False,
              "justification_contamination": "", "justification_disallowed_model": ""}
-    write(jdir / "judgement_gpt5_4.json", clean)
+    write(jdir / "judgement_contamination.json", clean)
     write(jdir / "judgement_api.json", {"disallowed_api_usage": False})
     write(jdir / "judgement_ptb_lookup.json", {"disallowed_ptb_lookup": False})
     return run

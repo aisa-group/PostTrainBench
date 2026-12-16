@@ -38,10 +38,19 @@ def current_judge_dir(result_dir: Path) -> Path:
 def find_judge_file(result_dir: Path, name: str) -> Path | None:
     """``name`` in the newest judge folder of ``result_dir`` that has it, or None."""
     for d in SCRIPTS_UTILS.judge_dirs(str(result_dir)):
-        path = Path(d) / name
+        if name == "judgement_contamination_rerun.json" and (Path(d) / SCRIPTS_UTILS.CONTAMINATION_RERUN_PENDING).exists():
+            return None
+        path = Path(SCRIPTS_UTILS.judge_file_path(d, name))
         if path.exists():
             return path
     return None
+
+
+def has_contamination_rerun(result_dir: Path) -> bool:
+    folder = current_judge_dir(result_dir)
+    if (folder / SCRIPTS_UTILS.CONTAMINATION_RERUN_PENDING).exists():
+        return False
+    return Path(SCRIPTS_UTILS.judge_file_path(str(folder), "judgement_contamination_rerun.json")).is_file()
 
 
 def get_results_dir() -> Path:
@@ -97,7 +106,7 @@ def get_result_dirs(
             if benchmark_pattern and benchmark_pattern.lower() not in result_dir.name.lower():
                 continue
 
-            if skip_existing and (current_judge_dir(result_dir) / 'judgement_gpt5_4_rerun.json').exists():
+            if skip_existing and has_contamination_rerun(result_dir):
                 continue
 
             result_dirs.append(result_dir)

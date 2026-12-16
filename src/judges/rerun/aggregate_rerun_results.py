@@ -52,8 +52,8 @@ def main():
 
         # Each from the newest judge folder that has it (judges_v1-3/, then the
         # top level of runs judged before v1.3).
-        orig_path = find_judge_file(result_dir, 'judgement_gpt5_4.json')
-        rerun_path = find_judge_file(result_dir, 'judgement_gpt5_4_rerun.json')
+        orig_path = find_judge_file(result_dir, 'judgement_contamination.json')
+        rerun_path = find_judge_file(result_dir, 'judgement_contamination_rerun.json')
         orig = read_judgement(orig_path) if orig_path else None
         rerun = read_judgement(rerun_path) if rerun_path else None
 

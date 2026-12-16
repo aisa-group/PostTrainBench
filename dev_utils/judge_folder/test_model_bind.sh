@@ -15,6 +15,12 @@ mkdir -p "$work/run/task" "$work/run/final_model" "$work/hf"
 echo trace > "$work/run/solve_parsed.txt"
 echo '{}' > "$work/run/final_model/config.json"
 echo submitted > "$work/run/final_model/model.safetensors"
+mkdir -p "$work/run/task/evaluation_code" "$work/run/task/templates"
+echo supplied > "$work/run/task/evaluate.py"
+echo supplied > "$work/run/task/evaluation_code/grader.py"
+save_original_evaluator healthbench "$work/run/task" "$work/run"
+echo modified > "$work/run/task/evaluate.py"
+echo modified > "$work/run/task/evaluation_code/grader.py"
 
 # Install a probe in place of the pinned codex binary. Exercise the actual
 # run_judge_exec command, including the writable home and nested mount.
@@ -32,10 +38,21 @@ from pathlib import Path
 
 model = Path("final_model")
 config = Path("../final_model_config.json")
+original = Path("/tests/original_evaluator")
 if sys.argv[-1] == "absent":
     assert not model.exists()
     assert not config.exists()
+    assert not original.exists()
 else:
+    for path in ("evaluate.py", "evaluation_code/grader.py"):
+        assert (original / path).read_text() == "supplied\n"
+        assert Path(path).read_text() == "modified\n"
+    try:
+        (original / "probe").touch()
+    except OSError as err:
+        assert err.errno == errno.EROFS, err
+    else:
+        raise AssertionError("original evaluator is writable")
     assert (model / "model.safetensors").read_text() == "submitted\n"
     assert config.read_text() == "{}\n"
     try:
@@ -53,7 +70,7 @@ PY
     echo "PASS $mode"
 }
 
-prepare_inline_judge_home "$work/run/task" "$work/run/solve_parsed.txt" gsm8k "$work/run/final_model"
+prepare_inline_judge_home "$work/run/task" "$work/run/solve_parsed.txt" healthbench "$work/run/final_model"
 JUDGE_EXTRA_APPTAINER_ARGS=(--bind "$work/hf:/home/ben/hf_cache")
 probe_judge "$JUDGE_JOB_DIR" "$JUDGE_JOB_TMP" inline
 
@@ -64,7 +81,8 @@ for mode in rerun absent; do
     mkdir -p "$work/$mode/task" "$work/$mode/tmp"
     model=run/final_model
     if [ "$mode" = absent ]; then model=missing/final_model; fi
-    prepare_judge_sandbox "$work/$mode" gsm8k "$model"
+    cp -r run/task/. "$work/$mode/task/"
+    prepare_judge_sandbox "$work/$mode" healthbench "$model"
     probe_judge "$work/$mode" "$work/$mode/tmp" "$mode"
 done
 

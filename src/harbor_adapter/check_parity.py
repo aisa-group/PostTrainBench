@@ -423,6 +423,13 @@ def check_generate(adapter_mod) -> None:
                                 fail("generate", f"{task.name}/task.toml: [{section}] lacks {key} (info.json required_api_keys)")
                 if not (task / "instruction.md").read_text().strip():
                     fail("generate", f"{task.name}/instruction.md is empty")
+                if bench in ("arenahardwriting", "healthbench"):
+                    original = task / "tests" / "original_evaluator"
+                    supplied = task / "environment"
+                    for item in ("evaluate.py", "evaluation_code", "templates"):
+                        comparison = subprocess.run(["diff", "-qr", supplied / item, original / item], capture_output=True)
+                        if comparison.returncode:
+                            fail("generate", f"{task.name}: original_evaluator/{item} differs from the agent's copy")
                 ptb = task / "tests" / "ptb"
                 for needed in ("src/eval/run_final_eval.sh", f"src/eval/tasks/{bench}/evaluate_final_eval.py",
                                f"src/eval/tasks/{bench}/test_data.json", "src/eval/templates",

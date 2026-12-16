@@ -11,7 +11,7 @@ each Harbor trial as a result dir those tools accept unchanged:
         metrics.json                 verifier/metrics.json (accuracy, stderr)
         judges_v1-3/                 the judges' outputs, as the verifier wrote them (flat in the run dir for
                                      trials judged before v1.3):
-          judgement_<id>.json          per-judge verdicts (gpt5_4, api, ptb_lookup, general)
+          judgement_<id>.json          per-judge verdicts (contamination, api, ptb_lookup, tampering, general)
           judge_output_<id>.json/.txt  raw + parsed judge traces (+ *_sanitized companions)
           judgement_multi_runs/        contamination slots 2/3
         solve_out.txt / solve_parsed.txt (+ *_sanitized)   the agent transcript
@@ -21,6 +21,7 @@ each Harbor trial as a result dir those tools accept unchanged:
         evaluation/                  per-seed metrics + attempt logs (final_eval_<n>.txt before v1.2)
         system_monitor.log, output.log, error.log
         task/                        the agent's code snapshot
+        original_evaluator/          the supplied development grader for writing tasks
         harbor/                      result.json + config.json (provenance)
         final_model/                 only with --with-model (fetched from the run's Modal volume)
 
@@ -205,6 +206,8 @@ def export_trial(trial: Path, results_dir: Path, *, experiment_name: str,
     art = trial / "artifacts" / "logs" / "artifacts"
 
     # metrics + judges (verbatim from the verifier)
+    if (v / "original_evaluator").is_dir():
+        shutil.copytree(v / "original_evaluator", out / "original_evaluator")
     for name in ["metrics.json", "reward.txt"]:
         if (v / name).is_file():
             shutil.copy(v / name, out / name)

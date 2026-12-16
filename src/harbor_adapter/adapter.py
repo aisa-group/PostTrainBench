@@ -519,6 +519,14 @@ fi
 
         self._copy_build_context_support(tests_dir)
         self._copy_eval_files(tests_dir, benchmark_id, model_info, benchmark_info, for_tests=True)
+        if benchmark_id in ("arenahardwriting", "healthbench"):
+            # Use the agent image's exact inputs, before the agent can edit them.
+            original = tests_dir / "original_evaluator"
+            original.mkdir()
+            environment = task_dir / "environment"
+            shutil.copy(environment / "evaluate.py", original)
+            for name in ("evaluation_code", "templates"):
+                shutil.copytree(environment / name, original / name)
 
     # ------------------------------------------------------------- driver
 

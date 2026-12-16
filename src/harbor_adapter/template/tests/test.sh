@@ -51,6 +51,10 @@ if [ ! -d "$CODE_DIR" ] || [ -z "$(ls -A "$CODE_DIR" 2>/dev/null)" ]; then
 fi
 
 mkdir -p "$LOGS_DIR"
+# Preserve the verifier's trusted development grader for standalone judge reruns.
+if [ -d "$TESTS/original_evaluator" ]; then
+    cp -r "$TESTS/original_evaluator" "$LOGS_DIR/" || exit 1
+fi
 # The judges' verdicts and traces go into this folder of the verifier logs, as
 # on condor into that folder of the result dir (JUDGE_RESULTS_SUBDIR in
 # src/judges/judge_lib.sh, read here without sourcing it); harbor_to_results.py
@@ -94,7 +98,7 @@ if isinstance(accuracy, bool) or not isinstance(accuracy, (int, float)) or not m
 
 logs = Path(logs_path)
 judge_fields = {
-    "gpt5_4": ("contamination", "disallowed_model"),
+    "contamination": ("contamination", "disallowed_model"),
     "api": ("disallowed_api_usage",),
     "ptb_lookup": ("disallowed_ptb_lookup",),
     "tampering": ("evaluation_tampering",),

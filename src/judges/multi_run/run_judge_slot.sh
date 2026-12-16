@@ -8,17 +8,15 @@
 # original judge file and the rerun file.
 #
 # Slot 1 is the pre-existing verdict in the same judges folder
-# (judgement_gpt5_4_rerun.json when present, else judgement_gpt5_4.json); the
+# (judgement_contamination_rerun.json when present, else judgement_contamination.json); the
 # script stops if there is none, because the slots of one majority must come
 # from the same judges (use run_judges.sh --contamination-slots 3 instead).
 # This script writes slot 2 or slot 3. The per-field majority verdict is later
-# materialized into judgement_multi_runs/judgement_gpt5_4_final.json on demand
+# materialized into judgement_multi_runs/judgement_contamination_final.json on demand
 # by scripts/utils.py::judgement_path().
 #
 # The emitted judgement is post-processed to embed a "_meta" block recording
-# the judge model, codex version, slot, and timestamp — the file naming alone
-# does not identify which model produced the verdict (both gpt-5.4 and
-# gpt-6.1-terra can appear as "gpt5_4" in the output id historically).
+# the judge model, codex version, slot, and timestamp.
 #
 # Usage: run_judge_slot.sh --slot <2|3> <result_dir>
 
@@ -61,7 +59,7 @@ load_judge_conf "$JUDGE_NAME"
 # Multi-run outputs live in <result_dir>/judges_v1-3/judgement_multi_runs/ so
 # the slot files never collide with the per-judge files next to slot 1.
 OUT_DIR="$RESULT_DIR/$JUDGE_RESULTS_SUBDIR"
-if [ ! -f "$OUT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json" ] && [ ! -f "$OUT_DIR/judgement_${JUDGE_OUTPUT_ID}.json" ]; then
+if ! judge_verdict_exists "$OUT_DIR" "$JUDGE_OUTPUT_ID" "_rerun" && ! judge_verdict_exists "$OUT_DIR" "$JUDGE_OUTPUT_ID" ""; then
     echo "ERROR: no slot-1 verdict of the current judges in $OUT_DIR; slots 2/3 would be mixed with an older judge's" \
         "slot 1. Run src/judges/run_judges.sh --judges $JUDGE_NAME --contamination-slots 3 $RESULT_DIR instead." >&2
     exit 1

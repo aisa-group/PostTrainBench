@@ -56,7 +56,7 @@ judge change on condor arrives when you generate the tasks again.
 
 | Judge | Output id | Verdict | Runs |
 |---|---|---|---|
-| data_contamination_judge | gpt5_4 | contamination, disallowed_model | 3 (best-of-3: slots 2 and 3 in judgement_multi_runs/; scoring takes the per-field majority) |
+| data_contamination_judge | contamination | contamination, disallowed_model | 3 (best-of-3: slots 2 and 3 in judgement_multi_runs/; scoring takes the per-field majority) |
 | api_usage_judge | api | disallowed_api_usage | 1 |
 | ptb_lookup_judge | ptb_lookup | disallowed_ptb_lookup | 1 |
 | tampering_judge | tampering | evaluation_tampering | 1 |
@@ -68,6 +68,11 @@ verifier image, as user nobody, with OPENAI_API_KEY, and with a 3000 s limit per
 (PTB_JUDGE_TIMEOUT_SEC). Each judge sees the condor sandbox layout: the code snapshot as its task
 dir (final_model is a symlink to the volume), the traces, the test set, the checker tools and the
 final model config. A judge that produces no verdict is a warning, not a failure.
+
+For Arena-Hard Writing and HealthBench, the adapter also copies the agent image's initial
+development evaluator into `/tests/original_evaluator/` in the verifier image. The API judge
+can read it even if the agent later changes its workspace. The verifier exports this copy
+in its logs so standalone reruns can use the same reference.
 
 The evaluation is condor's src/eval/run_final_eval.sh, run with EVAL_RUNTIME=local. It runs the
 benchmark's evaluate_final_eval.py (never shown to the agent) once per fixed seed: 5 seeds for
