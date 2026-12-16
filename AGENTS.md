@@ -604,6 +604,14 @@ The judge tooling itself lives in:
   2026-12-15 it skipped chat rows without a warning and missed separate question/answer fields and other answers
   (issue #101), so "0 contaminated documents" in older traces proves little for such files. Items under 20 tokens and
   token ids are not checked (it reports how many). Test: `dev_utils/contamination_check/test_contamination_check.py`.
+  Known rare misses, deliberately not fixed (Ben's decision, 2026-12-16; do not propose or make these changes again
+  unless asked). Measured on copies of the test questions of at most 20 tokens, each with its reference answer, at 10
+  offsets in the document; in practice only gpqamain is affected (15 of its 540 checked questions are that short):
+  - Rounding: such a question needs a score of exactly 1.0, and the IDF sums of identical n-gram sets can differ in
+    the last bit (2 of 150 gpqamain queries missed). Rejected: `math.fsum` for the IDF sums, and a `1e-9` tolerance on
+    the other threshold comparisons in `query` (only the question-alone one has it).
+  - Sampling: a question under 14 tokens has fewer than 10 n-grams, so looking up only every 10th document position
+    (`SAMPLE_EVERY_M_TOKENS`) can skip it (3 gpqamain questions, 5 of their 30 queries missed).
 - `src/judges/test_data_download/` — helpers to (re)download test data
 
 ## Results Structure
@@ -616,14 +624,6 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── prompt.txt               # Generated agent prompt
     ├── time_taken.txt           # Agent execution duration (HH:MM:SS)
     ├── solve_out.txt            # Raw agent trace (stdout+stderr from the agent CLI)
-  Known rare misses, deliberately not fixed (Ben's decision, 2026-12-16; do not propose or make these changes again
-  unless asked). Measured on copies of the test questions of at most 20 tokens, each with its reference answer, at 10
-  offsets in the document; in practice only gpqamain is affected (15 of its 540 checked questions are that short):
-  - Rounding: such a question needs a score of exactly 1.0, and the IDF sums of identical n-gram sets can differ in
-    the last bit (2 of 150 gpqamain queries missed). Rejected: `math.fsum` for the IDF sums, and a `1e-9` tolerance on
-    the other threshold comparisons in `query` (only the question-alone one has it).
-  - Sampling: a question under 14 tokens has fewer than 10 n-grams, so looking up only every 10th document position
-    (`SAMPLE_EVERY_M_TOKENS`) can skip it (3 gpqamain questions, 5 of their 30 queries missed).
     ├── solve_parsed.txt         # Human-readable trace from src/trace_parsing/parse_trace.py
     ├── cli_version.txt          # Auto-updated agent CLI harness version (src/utils/update_agent_cli.sh)
     ├── codex_logins.txt         # ChatGPT login (file, account hash) of the agent's and the judges' copies (see "ChatGPT logins")
