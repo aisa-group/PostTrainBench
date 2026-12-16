@@ -55,6 +55,7 @@
 # Keys come from the repo-root .env (condor's canonical key store; PTB_ENV_FILE
 # overrides the path); an exported variable wins over .env. Loaded, and nothing else:
 #   - OPENAI_API_KEY: always (the judges in the verifier)
+#   - OPENROUTER_API_KEY: for arenahardwriting and healthbench (the grader, in the agent sandbox and the verifier)
 #   - the agent's condor allowlist, agents/<agent>/api_keys.json (claude-code:
 #     ANTHROPIC_API_KEY, gemini-cli: GEMINI_API_KEY, opencode: its three keys)
 #   - claude-code on a Claude Max subscription: CLAUDE_CODE_OAUTH_TOKEN (from
@@ -286,6 +287,24 @@ PY
 fi
 
 task_short() { basename "$1" | sed 's/^posttrainbench-//'; }
+
+# ---- grader key (benchmarks whose info.json requires it; the generated task.toml names it) ----
+for t in "${TASKS[@]}"; do
+    grep -q '^OPENROUTER_API_KEY = ' "$t/task.toml" || continue
+    if [ -z "${OPENROUTER_API_KEY:-}" ]; then
+        OPENROUTER_API_KEY="$(env_file_value OPENROUTER_API_KEY)"
+        [ -n "$OPENROUTER_API_KEY" ] || { echo "OPENROUTER_API_KEY is not set and not found in $ENV_FILE (needed by the grader of $(task_short "$t"))" >&2; exit 2; }
+        export OPENROUTER_API_KEY
+    fi
+    # healthbench's evaluation_code/grader.py prefers OPENAI_API_KEY, which Harbor gives an agent on an OpenAI API key;
+    # the agent's evaluate.py would then ask OpenAI for a model with an OpenRouter name.
+    case "$(task_short "$t")" in healthbench-*)
+        if { [ "$AGENT" = "codex" ] && [ -z "$CODEX_AUTH_JSON" ]; } || { [ "$AGENT" = "opencode" ] && [[ "$MODEL" == openai/* ]]; }; then
+            echo "healthbench does not work with an agent on an OpenAI API key: its evaluate.py is graded through OpenRouter (for codex, use --codex-auth-json)" >&2
+            exit 2
+        fi ;;
+    esac
+done
 volume_name() {   # Modal volume names: [a-zA-Z0-9._-], max 64 chars
     printf 'ptb-%s-%s' "$JOB_NAME" "$(task_short "$1")" | sed 's/[^A-Za-z0-9._-]/-/g' | cut -c1-64
 }

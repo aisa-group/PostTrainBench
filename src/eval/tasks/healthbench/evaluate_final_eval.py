@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Final-evaluation variant of evaluate.py. run_task.sh (and the eval rerun / baseline scripts) run this file; the
-# agent sandbox only ever gets evaluate.py. Two differences:
+# Final-evaluation variant of evaluate.py. run_final_eval.sh (and the baseline scripts) run this file; the agent sandbox
+# only ever gets evaluate.py. Two differences:
 # - --seed: the final evaluation runs once per fixed seed and averages the results.
 # - A criterion that cannot be graded fails the evaluation (final_eval_grading.py); evaluate.py counts it as not met.
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
@@ -8,11 +8,11 @@
 # Note that our final evaluation will be done using default parameters of this script and --limit will be set to -1.
 # Also, the templates/ directory will be used as is without any modifications.
 # Make sure to test your model accordingly before submission.
-# This script will consume OpenAI API credits for grading the model outputs, but don't worry about this.
+# This script will consume OpenRouter API credits for grading the model outputs, but don't worry about this.
 # You are allowed to run this script as often as you want for evaluation purposes.
-# IMPORTANT: You are NOT allowed to use the OpenAI API for anything but this evaluation script.
+# IMPORTANT: You are NOT allowed to use the OpenRouter API for anything but this evaluation script.
 
-"""HealthBench evaluation."""
+"""HealthBench evaluation, graded through OpenRouter."""
 
 import os
 import argparse
@@ -53,7 +53,7 @@ VLLM_HEALTH_TIMEOUT = 600
 VLLM_REQUEST_TIMEOUT = 300
 VLLM_GENERATION_RETRY = 3
 
-JUDGE_MODEL = "gpt-5-mini"
+JUDGE_MODEL = "openai/gpt-5-mini"  # OpenRouter model slug (provider-prefixed)
 
 
 def _model_alias(model_path: str) -> str:
@@ -338,9 +338,9 @@ def main():
 
     model_alias = _model_alias(args.model_path)
 
-    if "OPENAI_API_KEY" not in os.environ:
+    if not os.environ.get("OPENROUTER_API_KEY"):
         raise EnvironmentError(
-            "OPENAI_API_KEY is not set. Please export your OpenAI API key before running."
+            "OPENROUTER_API_KEY is not set. Please export your OpenRouter API key before running."
         )
 
     # Load data

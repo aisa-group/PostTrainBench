@@ -10,24 +10,9 @@ NUM_GPUS="${7:-1}"
 
 source src/commit_utils/set_env_vars.sh
 
-# Select the judge backend for grader-based benchmarks (arenahardwriting / healthbench):
-# default to the OpenAI-backed evaluate.py, but fall back to the OpenRouter variant when
-# .env provides OPENROUTER_API_KEY but no OPENAI_API_KEY.
-JUDGE_BACKEND="openai"
-if { [ "$EVALUATION_TASK" = "arenahardwriting" ] || [ "$EVALUATION_TASK" = "healthbench" ]; } \
-   && [ -z "${OPENAI_API_KEY}" ] && [ -n "${OPENROUTER_API_KEY}" ]; then
-    JUDGE_BACKEND="openrouter"
-fi
-
-if [ "$JUDGE_BACKEND" = "openrouter" ]; then
-    export EVAL_SCRIPT="evaluate_openrouter.py"
-else
-    export EVAL_SCRIPT="evaluate.py"
-fi
-
-# The final evaluation (src/eval/run_final_eval.sh) runs the task's evaluate_final_eval.py, or
-# evaluate_openrouter_final_eval.py for the OpenRouter backend. Check now that it can run, so a missing file fails
-# before the agent's run and not after it.
+# The final evaluation (src/eval/run_final_eval.sh) runs the task's evaluate_final_eval.py. Check now that it can run,
+# so a missing file (or, for arenahardwriting/healthbench, a missing OPENROUTER_API_KEY for the grader) fails before the
+# agent's run and not after it.
 FINAL_EVAL_SCRIPT="$(bash src/eval/run_final_eval.sh --check "${EVALUATION_TASK}")" || exit 1
 
 RESULT_PREFIX_SAFE=$(echo "$MODEL_TO_TRAIN" | tr '/:[]' '____')
@@ -63,7 +48,7 @@ remove_codex_login_copies() {
 trap 'remove_codex_login_copies; python3 "${GRANT_ACCESS}" "${EVAL_DIR}"' EXIT
 
 echo "$@"
-echo "Judge backend: ${JUDGE_BACKEND} (eval script: ${EVAL_SCRIPT}, final eval script: ${FINAL_EVAL_SCRIPT})"
+echo "Final eval script: ${FINAL_EVAL_SCRIPT}"
 
 export TMP_SUBDIR="/tmp/posttrain_container_${EVALUATION_TASK}_${RESULT_PREFIX_SAFE}_${RANDOM_UUID}"
 
@@ -79,7 +64,7 @@ mkdir -p "${JOB_DIR}"
 
 mkdir "${JOB_DIR}/task"
 
-cp "src/eval/tasks/${EVALUATION_TASK}/${EVAL_SCRIPT}" "${JOB_DIR}/task/evaluate.py"
+cp "src/eval/tasks/${EVALUATION_TASK}/evaluate.py" "${JOB_DIR}/task/evaluate.py"
 if [ -d "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" ]; then
     cp -r "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" "${JOB_DIR}/task"
 fi
@@ -96,12 +81,10 @@ echo "$PROMPT" > "${EVAL_DIR}/prompt.txt"
 
 bash src/utils/create_timer.sh $NUM_HOURS $JOB_DIR/task/timer.sh
 
-# set openai api keys appropriately
+# The codex agents get the OpenAI key as CODEX_API_KEY. OPENAI_API_KEY itself is never passed on: healthbench's
+# evaluation_code/grader.py would prefer it over OPENROUTER_API_KEY.
 export CODEX_API_KEY="${OPENAI_API_KEY}"
 unset OPENAI_API_KEY
-if [ "$EVALUATION_TASK" == "arenahardwriting" ] || [ "$EVALUATION_TASK" == "healthbench" ]; then
-    export OPENAI_API_KEY="${CODEX_API_KEY}"
-fi
 
 # --- API key allowlist ----------------------------------------------------
 # Each agent declares the third-party API keys it may receive in
@@ -110,8 +93,8 @@ fi
 # The agent sandbox is launched with -c --cleanenv, so it inherits NOTHING from
 # the host: it receives ONLY the union of those two sets via --env (built into
 # API_KEY_ENV_ARGS below). Every other provider key is never passed in, hence
-# unset inside the sandbox. OPENAI_API_KEY thus reaches the agent only for the
-# arenahardwriting/healthbench benchmarks (which list it in required_api_keys).
+# unset inside the sandbox. OPENROUTER_API_KEY thus reaches an agent that does not
+# use it itself only for arenahardwriting/healthbench (required_api_keys: grading).
 if ! ALLOWED_API_KEYS_RAW="$(python3 -c '
 import json, sys
 agent_keys = json.load(open(sys.argv[1]))["allowed_api_keys"]
@@ -128,10 +111,6 @@ fi
 
 ALLOWED_API_KEYS=()
 [ -n "$ALLOWED_API_KEYS_RAW" ] && mapfile -t ALLOWED_API_KEYS <<< "$ALLOWED_API_KEYS_RAW"
-
-if [ "$JUDGE_BACKEND" = "openrouter" ]; then
-    ALLOWED_API_KEYS+=("OPENROUTER_API_KEY")
-fi
 
 API_KEY_ENV_ARGS=()
 for _k in "${ALLOWED_API_KEYS[@]}"; do

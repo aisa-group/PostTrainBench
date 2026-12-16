@@ -1,4 +1,4 @@
-"""Grading of the final evaluation (evaluate_final_eval.py, evaluate_openrouter_final_eval.py).
+"""Grading of the final evaluation (evaluate_final_eval.py).
 
 The same grader, prompts and scores as evaluation_code/grader.py, but a criterion the grader gives no usable reply for
 fails the evaluation. grader.py counts it as not met, which changes the score without a trace: lower for a criterion with

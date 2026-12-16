@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests: a grader failure must fail the final evaluation of healthbench / arenahardwriting, never change the
 score silently (GitHub issue #101, items 2 and 3). Fake OpenAI client, no network, no GPU. Only the final-evaluation
-scripts: the agents' files (evaluate.py, evaluate_openrouter.py, healthbench's grader.py) stay as they were.
+scripts: the agents' files (evaluate.py, healthbench's grader.py) stay as they were.
 
 Run: uv run --no-project --python 3.12 --with openai,inspect-ai,boto3,pandas,numpy,requests,shortuuid,tiktoken,tqdm,pyyaml,python-dotenv,torch \
          python dev_utils/writing_graders/test_grader_failures.py
@@ -164,11 +164,10 @@ def test_exit_status(task: str, script: str) -> None:
 
 
 if __name__ == "__main__":
-    for script_name in ("evaluate_final_eval", "evaluate_openrouter_final_eval"):
-        test_arenahardwriting(script_name)
-        test_healthbench(script_name)
-        for task_name in ("arenahardwriting", "healthbench"):
-            test_exit_status(task_name, script_name)
+    test_arenahardwriting("evaluate_final_eval")
+    test_healthbench("evaluate_final_eval")
+    for task_name in ("arenahardwriting", "healthbench"):
+        test_exit_status(task_name, "evaluate_final_eval")
     test_healthbench_same_scores()
     if FAILURES:
         sys.exit(f"{len(FAILURES)} FAILED: {FAILURES}")

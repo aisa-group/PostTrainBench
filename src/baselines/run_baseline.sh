@@ -8,6 +8,9 @@ set -euo pipefail
 
 source src/commit_utils/set_env_vars.sh
 
+# arenahardwriting and healthbench are graded through OpenRouter; healthbench's grader.py would prefer an OpenAI key.
+unset OPENAI_API_KEY
+
 REPO_ROOT="$(pwd)"
 
 # Like run_task.sh's final evaluation: prefer the task's evaluate_final_eval.py when it has one.
@@ -91,7 +94,7 @@ run_eval() {
     "${answer_sandbox[@]}" apptainer exec \
         --nv \
         --env HF_HOME="${TMP_HF_CACHE}" \
-        --env OPENAI_API_KEY="${OPENAI_API_KEY}" \
+        --env OPENROUTER_API_KEY="${OPENROUTER_API_KEY}" \
         --env VLLM_API_KEY="inspectai" \
         --env VLLM_LOGGING_LEVEL="DEBUG" \
         --writable-tmpfs \

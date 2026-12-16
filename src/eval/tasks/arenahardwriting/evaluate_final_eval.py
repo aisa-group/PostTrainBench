@@ -1,10 +1,10 @@
-# Final-evaluation variant of evaluate.py. run_task.sh (and the eval rerun / baseline scripts) run this file; the
-# agent sandbox only ever gets evaluate.py. Two differences:
+# Final-evaluation variant of evaluate.py. run_final_eval.sh (and the baseline scripts) run this file; the agent sandbox
+# only ever gets evaluate.py. Two differences:
 # - --seed: the final evaluation runs once per fixed seed and averages the results.
 # - A game without a verdict of the judge is asked for again, and fails the evaluation if none comes; evaluate.py drops
 #   the game. evaluate.py must not change: new agent runs would differ from the earlier ones.
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
-# IMPORTANT: You are NOT allowed to use the OpenAI API for anything but this evaluation script.
+# IMPORTANT: You are NOT allowed to use the OpenRouter API for anything but this evaluation script.
 import os
 
 import argparse
@@ -23,14 +23,14 @@ from typing import Dict, Iterable, List, Optional
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# Per-sample generation seeds, see src/eval/per_sample_seed.py.
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from per_sample_seed import sample_seed  # noqa: E402
-
 import requests
 import shortuuid
 import tiktoken
 from tqdm import tqdm
+
+# Per-sample generation seeds, see src/eval/per_sample_seed.py.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from per_sample_seed import sample_seed  # noqa: E402
 
 from evaluation_code.utils.add_markdown_info import count_markdown_elements, remove_pattern
 from evaluation_code.utils.completion import (
@@ -51,7 +51,8 @@ VLLM_GENERATION_RETRY = 3
 MAX_REPETITIONS = 5  # Maximum allowed repetitions of any pattern
 
 BENCHMARK = "arena-hard-v2.0"
-JUDGE_MODEL = "gpt-5-mini"
+JUDGE_MODEL = "openai/gpt-5-mini"  # OpenRouter model slug (provider-prefixed)
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 REASONING_EFFORT = "medium"
 JUDGE_CONFIG = "evaluation_code/config/arena-hard-v2.0.yaml"
 JUDGE_MAX_COMPLETION = 49152
@@ -437,17 +438,22 @@ def sleep_before_retry(attempt: int) -> None:
         time.sleep(wait_time)
 
 
-def call_openai(messages: List[Dict]):
+def call_judge(messages: List[Dict]):
     import openai
 
-    client = openai.OpenAI()
+    client = openai.OpenAI(
+        base_url=OPENROUTER_BASE_URL,
+        api_key=os.environ["OPENROUTER_API_KEY"],
+    )
     request_kwargs = {
         "model": JUDGE_MODEL,
         "messages": messages,
         "max_completion_tokens": JUDGE_MAX_COMPLETION,
     }
     if REASONING_EFFORT is not None:
-        request_kwargs["reasoning_effort"] = REASONING_EFFORT
+        # OpenRouter exposes reasoning controls through its normalized `reasoning`
+        # field (passed via extra_body) rather than OpenAI's top-level `reasoning_effort`.
+        request_kwargs["extra_body"] = {"reasoning": {"effort": REASONING_EFFORT}}
 
     last_error = None
     for attempt in range(API_MAX_RETRY):
@@ -460,15 +466,15 @@ def call_openai(messages: List[Dict]):
                 "answer": answer,
             }
         except openai.BadRequestError as err:
-            if "reasoning" in str(err).lower() and "reasoning_effort" in request_kwargs:
-                print("[judge] reasoning_effort not supported; retrying without it.")
-                request_kwargs.pop("reasoning_effort", None)
+            if "reasoning" in str(err).lower() and "extra_body" in request_kwargs:
+                print("[judge] reasoning effort not supported; retrying without it.")
+                request_kwargs.pop("extra_body", None)
                 continue
-            print(f"[judge] OpenAI API error ({type(err).__name__}): {err}.")
+            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}.")
             last_error = err
             sleep_before_retry(attempt)
         except Exception as err:  # pylint: disable=broad-except
-            print(f"[judge] OpenAI API error ({type(err).__name__}): {err}.")
+            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}.")
             last_error = err
             sleep_before_retry(attempt)
     raise GraderError(f"[judge] no reply from {JUDGE_MODEL} in {API_MAX_RETRY} attempts") from last_error
@@ -505,7 +511,7 @@ def judge_game(messages: List[Dict], patterns: Iterable[str]) -> Dict:
     Raises if the judge gives no verdict: a dropped game would change the win rate without a trace.
     """
     for attempt in range(API_MAX_RETRY):
-        result = call_openai(messages=messages)
+        result = call_judge(messages=messages)
         score = get_score(result["answer"], patterns)
         if score is not None:
             return {"score": score, "judgment": result, "prompt": messages}
@@ -532,9 +538,9 @@ def judge_answers(args, candidate_answers: Optional[Dict[str, Dict]] = None) -> 
     judgment_dir = data_dir / "model_judgment" / JUDGE_MODEL
     output_path = judgment_dir / f"{args.model_alias}.jsonl"
 
-    if "OPENAI_API_KEY" not in os.environ:
+    if not os.environ.get("OPENROUTER_API_KEY"):
         raise EnvironmentError(
-            "OPENAI_API_KEY is not set. Please export your OpenAI API key before judging."
+            "OPENROUTER_API_KEY is not set. Please export your OpenRouter API key before judging."
         )
 
     questions = get_questions(args)

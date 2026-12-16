@@ -411,9 +411,16 @@ def check_generate(adapter_mod) -> None:
                     if r.returncode:
                         fail("generate", f"{task.name}/{script}: bash -n: {r.stderr.strip()}")
                 try:
-                    tomllib.loads((task / "task.toml").read_text())
+                    toml = tomllib.loads((task / "task.toml").read_text())
                 except tomllib.TOMLDecodeError as e:
                     fail("generate", f"{task.name}/task.toml: {e}")
+                else:
+                    # The grader runs in the agent sandbox (evaluate.py) and in the verifier (evaluate_final_eval.py).
+                    info = json.loads((REPO / "src/eval/tasks" / bench / "info.json").read_text())
+                    for key in info.get("required_api_keys", []):
+                        for section, env in (("environment.env", toml["environment"]["env"]), ("verifier.env", toml["verifier"]["env"])):
+                            if key not in env:
+                                fail("generate", f"{task.name}/task.toml: [{section}] lacks {key} (info.json required_api_keys)")
                 if not (task / "instruction.md").read_text().strip():
                     fail("generate", f"{task.name}/instruction.md is empty")
                 ptb = task / "tests" / "ptb"

@@ -346,7 +346,7 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
    - `evaluate.py` - Evaluation script using Inspect AI framework
    - `benchmark.txt` - Official benchmark name (single line)
    - `info.json` - Benchmark metadata used by judges/prompt generation. Add
-     `"required_api_keys": ["OPENAI_API_KEY"]` here if the benchmark's `evaluate.py` needs a
+     `"required_api_keys": ["OPENROUTER_API_KEY"]` here if the benchmark's `evaluate.py` needs a
      provider key for grading (only `arenahardwriting`/`healthbench` do today); the key is then
      provisioned into the agent sandbox for that benchmark. Defaults to none if omitted.
    - `test_data.json` - Test items used to compute scores and by the contamination judge; when
@@ -371,10 +371,7 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
      `qwen/qwen4-max`) the qwen3 template for gemma and SmolLM3. The agent-facing scripts keep the whole-path match, so
      the sandbox stays as in earlier grids; the agent runs them on local paths (`final_model`), which also end at
      `config.json`.
-     A task with an `evaluate_openrouter.py` also needs
-     `evaluate_openrouter_final_eval.py`, the same variant of that file, which `run_final_eval.sh` runs
-     when grading goes through OpenRouter. A new task also needs its max-tokens retry cascade in
-     `run_final_eval.sh`.
+     A new task also needs its max-tokens retry cascade in `run_final_eval.sh`.
 
      humaneval's final-eval scorer never runs the model's code next to the tests. Upstream runs both in
      one process, where the code can end the process early (counted as a pass) or return an object that
@@ -446,24 +443,26 @@ declarative and lives in two places:
   is permitted to use (e.g. `["ANTHROPIC_API_KEY"]`, `["CODEX_API_KEY"]`, or `[]` for
   subscription-auth agents).
 - **`src/eval/tasks/<task>/info.json`** → `"required_api_keys": [...]` — keys the benchmark's own
-  grading needs (only `arenahardwriting`/`healthbench`, which need `OPENAI_API_KEY`).
+  grading needs (only `arenahardwriting`/`healthbench`, which need `OPENROUTER_API_KEY`).
 
 The sandbox receives exactly the **union** of the two. Consequences:
 
-- `OPENAI_API_KEY` reaches an agent **only** when it runs `arenahardwriting`/`healthbench`, so the
-  agent can run `evaluate.py`'s OpenAI judge; for every other benchmark it is absent.
-- If `.env` has an `OPENROUTER_API_KEY` but no `OPENAI_API_KEY`, those two benchmarks are graded
-  through OpenRouter instead (`evaluate_openrouter.py`, same judge model): `run_task.sh` adds
-  `OPENROUTER_API_KEY` to the sandbox, and `get_prompt.py` (seeing `EVAL_SCRIPT=evaluate_openrouter.py`)
-  names that key in the prompt's evaluation exception (rule 10).
+- `arenahardwriting` and `healthbench` are always graded through OpenRouter, so `.env` must have an
+  `OPENROUTER_API_KEY` for them (`run_task.sh` stops at job start without it). Every agent gets that key on these two
+  benchmarks, to run `evaluate.py`, and `get_prompt.py` names it in the prompt's evaluation exception (rule 10). Until
+  2026-12-16 the default was an OpenAI variant, and the OpenRouter scripts were named `evaluate_openrouter.py` and
+  `evaluate_openrouter_final_eval.py` (the agent always saw the one in use as `evaluate.py`).
+- `OPENAI_API_KEY` never reaches an agent (the codex agents get it as `CODEX_API_KEY`). healthbench's
+  `evaluation_code/grader.py` would prefer it over `OPENROUTER_API_KEY` and then ask OpenAI for a model with an
+  OpenRouter name; for the same reason `run_final_eval.sh` unsets it.
 - Subscription-auth agents (`*_non_api`) list `[]` and authenticate via their copy of a ChatGPT login
   (`"uses_codex_login": true`, see "ChatGPT logins") or their `oauth_token`; on the two writing benchmarks they
-  additionally receive `OPENAI_API_KEY` purely for grading.
+  additionally receive `OPENROUTER_API_KEY` purely for grading.
 - `solve.sh` scripts must NOT `unset`/blank keys — the allowlist already withholds them. Genuine
   per-agent logic stays (e.g. `glm5`/`qwen3max` remap their provider key into `ANTHROPIC_API_KEY`;
   `codex_non_api` sets `forced_login_method`).
-- The host-side `CODEX_API_KEY`/`OPENAI_API_KEY` setup (renaming the OpenAI key for codex agents and
-  restoring `OPENAI_API_KEY` for the two writing benchmarks) lives near the top of `run_task.sh`.
+- The host-side `CODEX_API_KEY`/`OPENAI_API_KEY` setup (renaming the OpenAI key for codex agents) lives near the top of
+  `run_task.sh`.
 
 ### ChatGPT logins
 
@@ -658,7 +657,7 @@ its rerun score is not used and it keeps the baseline.
 The final evaluation (`src/eval/run_final_eval.sh`) runs once for each of the task's fixed seeds,
 a prefix of `FINAL_EVAL_SEEDS` (72332, 87681, 38992, 92201, 13818): all 5 for aime2025 (30 problems,
 the noisiest), the first 3 for gpqamain, gsm8k and humaneval, and only the first for
-arenahardwriting and healthbench, because each seed costs a full set of paid OpenAI grader calls.
+arenahardwriting and healthbench, because each seed costs a full set of paid grader calls.
 aime2025, gsm8k and humaneval also use only the first seed when vLLM decodes the model greedily.
 Their tasks set no temperature, so vLLM uses the model's default temperature from its
 `generation_config.json` (`src/utils/default_temperature.py`), and at 0 the seed does not change the
@@ -682,7 +681,7 @@ gives no verdict when asked again, fails the attempt (`GraderError`, exit status
 `run_final_eval.sh` then waits 10 minutes and tries again with the same max-tokens setting (a new generation and new paid
 grader calls); the 4th such failure ends the evaluation with an error and without `metrics.json`: check the API and the
 credits, then rerun it. Until 2026-12-15 such games were dropped and such criteria counted as not met, which changed the
-score without a trace (issue #101). The agents' files (`evaluate.py`, `evaluate_openrouter.py`, healthbench's
+score without a trace (issue #101). The agents' files (`evaluate.py`, healthbench's
 `evaluation_code/grader.py`) still do that and must stay as they are: existing agent runs on these two benchmarks are
 reused and only rescored, so new runs must see the same evaluation. healthbench's strict grading is therefore in
 `final_eval_grading.py`, which the agents do not get. Tests: `dev_utils/writing_graders/test_grader_failures.py`,

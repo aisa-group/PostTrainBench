@@ -183,6 +183,13 @@ class PostTrainBenchAdapter:
                 raise RuntimeError(f"template/task.toml: expected exactly one {old!r}")
             content = content.replace(old, new)
 
+        # The final evaluation in the verifier needs the grading keys too.
+        verifier_key = 'CODEX_API_KEY = "${OPENAI_API_KEY}"\n'
+        if content.count(verifier_key) != 1:
+            raise RuntimeError(f"template/task.toml: expected exactly one {verifier_key!r}")
+        content = content.replace(verifier_key, verifier_key + "".join(
+            f'{key} = "${{{key}}}"\n' for key in benchmark_info.required_api_keys))
+
         # Agent-sandbox env. `[environment.env]` is harbor's per-task sandbox
         # env (resolved from the host at runtime, injected at sandbox
         # creation); it applies to the agent sandbox only — the separate
@@ -198,7 +205,7 @@ class PostTrainBenchAdapter:
         #     read-only and reaches all of them.
         #   - API-key allowlist (mirrors run_task.sh): besides what harbor's
         #     agent injects for its own provider, only the keys the
-        #     benchmark's grading declares in info.json (e.g. OPENAI_API_KEY
+        #     benchmark's grading declares in info.json (OPENROUTER_API_KEY
         #     for the LLM-judged benchmarks). Nothing else reaches the agent.
         content += (
             "\n# Agent-sandbox env, resolved from the host when the sandbox is created.\n"

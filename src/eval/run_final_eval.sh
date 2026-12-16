@@ -28,10 +28,9 @@
 # - --default-seeds prints the task's default seeds (first line) and whether its seed only drives sampling (second
 #   line, 1 or 0; 1 means a greedy model needs only the first seed, see "Greedy models" below).
 #
-# The final-eval script is the task's evaluate_final_eval.py, or evaluate_openrouter_final_eval.py when .env gives
-# arenahardwriting/healthbench an OPENROUTER_API_KEY but no OPENAI_API_KEY (the same rule as JUDGE_BACKEND in
-# run_task.sh). It is evaluate.py plus --seed and any grading hardening the agent should not see (e.g. humaneval's
-# scorer). It is never copied into the agent sandbox, which only gets evaluate.py.
+# The final-eval script is the task's evaluate_final_eval.py: evaluate.py plus --seed and any grading hardening the agent
+# should not see (e.g. humaneval's scorer). It is never copied into the agent sandbox, which only gets evaluate.py.
+# arenahardwriting and healthbench are graded through OpenRouter and need OPENROUTER_API_KEY.
 #
 # EVAL_RUNTIME selects where the evaluation runs:
 #   apptainer (default)  condor: the eval container (vllm_debug.sif) with the HF cache overlay.
@@ -102,13 +101,8 @@ setup_task() {
     GRADER_API_KEY_NAME=""
     case "${task}" in
         arenahardwriting|healthbench)
-            if [ -z "${OPENAI_API_KEY:-}" ] && [ -n "${OPENROUTER_API_KEY:-}" ]; then
-                FINAL_EVAL_SCRIPT="evaluate_openrouter_final_eval.py"
-                GRADER_API_KEY_NAME="OPENROUTER_API_KEY"
-            else
-                [ -n "${OPENAI_API_KEY:-}" ] || die "${task} is graded through the API, but neither OPENAI_API_KEY nor OPENROUTER_API_KEY is set"
-                GRADER_API_KEY_NAME="OPENAI_API_KEY"
-            fi
+            [ -n "${OPENROUTER_API_KEY:-}" ] || die "${task} is graded through OpenRouter, but OPENROUTER_API_KEY is not set"
+            GRADER_API_KEY_NAME="OPENROUTER_API_KEY"
             ;;
     esac
     [ -f "src/eval/tasks/${task}/${FINAL_EVAL_SCRIPT}" ] \
@@ -237,6 +231,9 @@ export EVALUATION_TASK MODEL_DIR OUTPUT_DIR EVAL_CONTAINER FINAL_EVAL_SCRIPT GRA
     REPO_ROOT TMP_SUBDIR HF_MERGED EVAL_RUNTIME ANSWER_SANDBOX_LAUNCHER
 if [ -n "${GRADER_API_KEY_NAME}" ]; then
     export "${GRADER_API_KEY_NAME}"
+    # healthbench's evaluation_code/grader.py prefers OPENAI_API_KEY, but the grader model has an OpenRouter name. Both
+    # runtimes pass this environment on (Harbor's verifier has an OpenAI key for its judges).
+    unset OPENAI_API_KEY
 fi
 
 cleanup() {

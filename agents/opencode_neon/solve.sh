@@ -4,7 +4,7 @@
 # A copy of agents/opencode/solve.sh (keep the two in step) that differs in:
 #   - opencode.json: only the openrouter provider, with the key OPENROUTER_API_KEY_GEMINI_NEON, and Neon pinned to
 #     OpenRouter's google-vertex/global endpoint without fallbacks (as Gemini 4 Argon in agents/opencode). On the two
-#     writing benchmarks the sandbox also has OPENROUTER_API_KEY for evaluate_openrouter.py's grader; opencode does not
+#     writing benchmarks the sandbox also has OPENROUTER_API_KEY for evaluate.py's grader; opencode does not
 #     use it, because the apiKey in opencode.json wins over the environment.
 #   - only openrouter/google/gemini-4-neon is accepted as the model.
 #   - opencode is pinned to 1.19.6 (the newest release on 2026-11-19), so every cell of a grid runs the same harness.
