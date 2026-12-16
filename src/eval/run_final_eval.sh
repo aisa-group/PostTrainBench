@@ -40,6 +40,8 @@
 #                        environment's HF_HOME. humaneval's answer sandbox is then with_answer_sandbox_local.sh
 #                        (namespaces instead of a second apptainer container), or ANSWER_SANDBOX_LAUNCHER if set.
 # EVAL_ATTEMPT_TIMEOUT_SEC bounds each evaluation attempt (default 28800, 8 h).
+# GRADER_RETRY_WAIT_SEC is the wait before the next attempt after the grader failed (default 600, see
+# handle_grader_failure).
 set -euo pipefail
 
 # The fixed seeds of the final evaluation. Each task uses a prefix of them (DEFAULT_SEEDS in setup_task).
@@ -365,6 +367,25 @@ run_evaluation() {
             --json-output-file "${OUTPUT_DIR}/metrics_seed${seed}.json" > "${OUTPUT_DIR}/final_eval_seed${seed}_${eval_num}.txt"
 }
 
+# An attempt whose grader (the API that scores arenahardwriting and healthbench) failed says nothing about the model: it
+# does not use up an attempt of the max-tokens cascade, and the evaluation stops with an error if the grader keeps
+# failing. Without that, a long outage or used-up credits would end like a model that cannot be evaluated: in the
+# baseline score, without a warning.
+GRADER_FAILED_STATUS=75  # GRADER_FAILED_EXIT_STATUS in the tasks' evaluation scripts
+GRADER_MAX_FAILURES=4
+GRADER_RETRY_WAIT_SEC="${GRADER_RETRY_WAIT_SEC:-600}"
+GRADER_FAILURES=0
+handle_grader_failure() {
+    local log="${OUTPUT_DIR}/final_eval_seed$1_${EVAL_COUNTER}"
+    GRADER_FAILURES=$((GRADER_FAILURES + 1))
+    mv "${log}.txt" "${log}_grader_failure${GRADER_FAILURES}.txt"
+    EVAL_COUNTER=$((EVAL_COUNTER - 1))
+    [ "${GRADER_FAILURES}" -lt "${GRADER_MAX_FAILURES}" ] \
+        || die "the grader failed in ${GRADER_FAILURES} attempts; no score. Check the grader's API and credits, then rerun the evaluation"
+    echo "The grader failed (${GRADER_FAILURES} of at most ${GRADER_MAX_FAILURES} times); next attempt in ${GRADER_RETRY_WAIT_SEC} s"
+    sleep "${GRADER_RETRY_WAIT_SEC}"
+}
+
 run_evaluation_with_retry() {
     local max_retries="$1"
     local max_tokens_arg="$2"
@@ -390,6 +411,10 @@ run_evaluation_with_retry() {
             return 0
         fi
         echo "Seed ${seed}: attempt $EVAL_COUNTER wrote no metrics (exit status ${status})"
+        if [ "${status}" = "${GRADER_FAILED_STATUS}" ]; then
+            handle_grader_failure "$seed"
+            attempt=$((attempt - 1))
+        fi
     done
 
     return 1

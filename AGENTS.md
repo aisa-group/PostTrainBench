@@ -677,6 +677,17 @@ tasks). Each seed runs the max-tokens retry cascade:
 - The later seeds start at the stage where the first seed succeeded, so they use the same
   max-tokens setting. A later seed that fails at every stage is left out of the mean.
 
+On arenahardwriting and healthbench, a grader call that still fails after its retries (several minutes), or a judge that
+gives no verdict when asked again, fails the attempt (`GraderError`, exit status 75).
+`run_final_eval.sh` then waits 10 minutes and tries again with the same max-tokens setting (a new generation and new paid
+grader calls); the 4th such failure ends the evaluation with an error and without `metrics.json`: check the API and the
+credits, then rerun it. Until 2026-12-15 such games were dropped and such criteria counted as not met, which changed the
+score without a trace (issue #101). The agents' files (`evaluate.py`, `evaluate_openrouter.py`, healthbench's
+`evaluation_code/grader.py`) still do that and must stay as they are: existing agent runs on these two benchmarks are
+reused and only rescored, so new runs must see the same evaluation. healthbench's strict grading is therefore in
+`final_eval_grading.py`, which the agents do not get. Tests: `dev_utils/writing_graders/test_grader_failures.py`,
+`dev_utils/final_eval_retries/test_retry_loop.sh`.
+
 `src/utils/aggregate_seed_metrics.py` then writes `metrics.json`. It holds the mean of each
 top-level numeric metric over the seeds that succeeded, plus `num_seeds`, `num_seeds_succeeded`
 and `per_seed` (the raw metrics and cascade stage of each seed). Runs from before this change have

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # Final-evaluation variant of evaluate_openrouter.py, which run_task.sh runs instead of evaluate_final_eval.py when
-# grading goes through OpenRouter; the agent sandbox then gets evaluate_openrouter.py as evaluate.py. The only
-# difference is --seed: the final evaluation runs once per fixed seed and averages the results.
+# grading goes through OpenRouter; the agent sandbox then gets evaluate_openrouter.py as evaluate.py. Two
+# differences:
+# - --seed: the final evaluation runs once per fixed seed and averages the results.
+# - A criterion that cannot be graded fails the evaluation (final_eval_grading.py); evaluate.py counts it as not met.
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
 # Feel free to use this script as needed. Don't edit it.
 # Note that our final evaluation will be done using default parameters of this script and --limit will be set to -1.
@@ -26,6 +28,7 @@ import random
 import socket
 import subprocess
 import time
+import traceback
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -41,7 +44,8 @@ from per_sample_seed import sample_seed  # noqa: E402
 load_dotenv()
 
 from evaluation_code.data_loader import load_healthbench, HealthBenchExample
-from evaluation_code.grader import grade_examples_parallel, ExampleResult
+from evaluation_code.grader import ExampleResult
+from final_eval_grading import GRADER_FAILED_EXIT_STATUS, GraderError, grade_examples_strict
 from evaluation_code.scoring import aggregate_scores, BenchmarkResult
 from evaluation_code.text_utils import limit_repetitions
 
@@ -380,12 +384,10 @@ def main():
         pbar.n = completed
         pbar.refresh()
     
-    results = grade_examples_parallel(
+    results = grade_examples_strict(
         examples=examples,
         responses=responses,
         grader_model=JUDGE_MODEL,
-        example_workers=min(4, len(examples)),
-        criteria_workers=8,
         max_concurrent_requests=args.judge_workers,
         progress_callback=update_progress
     )
@@ -419,4 +421,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except GraderError:
+        traceback.print_exc()
+        sys.exit(GRADER_FAILED_EXIT_STATUS)
