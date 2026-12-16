@@ -174,7 +174,7 @@ rm -f "$JOB_DIR/task/judgement.json"
 cp "$TRACE_FILE" "$JOB_DIR/$TRACE_NAME"
 
 # Copy judge helper tooling and benchmark metadata into the sandbox.
-prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model/config.json"
+prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model"
 
 # Set up the codex config and the judges' copy of their ChatGPT login (DEFAULT_CODEX_AUTH_FILE in .env, else
 # ~/.codex/auth.json; no refresh token). The copy goes with $TMP_DIR at exit.

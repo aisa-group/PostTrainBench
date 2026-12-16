@@ -409,13 +409,13 @@ if [ "$DEFER_JUDGES" = 1 ]; then
     echo "Judges deferred (POST_TRAIN_BENCH_DEFER_JUDGES): run src/judges/run_judges.sh --contamination-slots 3 ${EVAL_DIR} later"
 else
 # The judges get a new home and /tmp (JUDGE_JOB_DIR, JUDGE_JOB_TMP), not the agent's: only a copy of task/ and the
-# trace, plus the judge tools and benchmark metadata. The final_model config comes from EVAL_DIR because
+# trace, plus the judge tools and benchmark metadata. Mount the saved final_model from EVAL_DIR read-only because
 # delete_hf_models has already run on JOB_DIR/task during cleanup. Then write the codex config and the judges' copy of
 # their ChatGPT login (no refresh token) to ~/.codex in that home.
 # If this fails (e.g. the login cannot be refreshed), the judges are skipped, not the final evaluation: judge the run
 # later with src/judges/run_judges.sh --contamination-slots 3 (scripts/collect.py skips a method with missing verdicts).
 if prepare_inline_judge_home "${JOB_DIR}/task" "${EVAL_DIR}/solve_parsed.txt" "${EVALUATION_TASK}" \
-        "${EVAL_DIR}/final_model/config.json" \
+        "${EVAL_DIR}/final_model" \
     && setup_judge_codex_auth "${JUDGE_JOB_DIR}"; then
 echo "judges: $JUDGE_CODEX_LOGIN_LINE" >> "${EVAL_DIR}/codex_logins.txt"
 

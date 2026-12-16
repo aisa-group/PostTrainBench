@@ -84,7 +84,7 @@ if (setup_judge_codex_auth "$PLANTED") 2> /dev/null || [ -e "$PLANTED/.codex/aut
     FAILED=1
 fi
 
-prepare_inline_judge_home "$PLANTED/task" "$WORK/solve_parsed.txt" gsm8k "$WORK/no_final_model/config.json"
+prepare_inline_judge_home "$PLANTED/task" "$WORK/solve_parsed.txt" gsm8k "$WORK/no_final_model"
 trap 'rm -rf "$WORK" "$JUDGE_TMP_DIR"' EXIT
 HOME_FILES="$(cd "$JUDGE_JOB_DIR" && find . -maxdepth 2 -not -path './reference_configs/*' | sort | tr '\n' ' ')"
 [ "$HOME_FILES" = ". ./contamination_check.py ./model_identity_check.py ./reference_configs ./solve_parsed.txt ./task ./task/train.py ./test_data.json " ] \

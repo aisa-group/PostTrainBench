@@ -18,8 +18,8 @@
 #
 # Callers source this file and use:
 #   load_judge_conf <judge_name>
-#   prepare_judge_sandbox <job_dir> <benchmark_id> <final_model_config_src>
-#   prepare_inline_judge_home <agent_task_dir> <parsed_trace> <benchmark_id> <final_model_config_src>
+#   prepare_judge_sandbox <job_dir> <benchmark_id> <final_model_dir>
+#   prepare_inline_judge_home <agent_task_dir> <parsed_trace> <benchmark_id> <final_model_dir>
 #   setup_judge_codex_auth <job_dir>
 #   build_judge_prompt <judge_name> <benchmark_id> <model_hf> <agent> <agent_config>
 #   run_judge_exec <job_dir> <job_tmp> <output_json> <prompt>
@@ -114,8 +114,8 @@ make_judge_tmp_dir() {
 
 # Files the judges never read (they inspect scripts, data and logs as text) but
 # that can make a task/ snapshot hundreds of GB: weights, optimizer/training
-# state and package caches. final_model's config.json reaches the judge
-# separately via prepare_judge_sandbox. run_task.sh also writes the results
+# state and package caches. The submitted final_model reaches the judge
+# separately via a read-only bind mount. run_task.sh also writes the results
 # task/ snapshot through copy_task_for_judge, so these never reach the results
 # dir either.
 JUDGE_TASK_COPY_EXCLUDES=(
@@ -139,29 +139,46 @@ copy_task_for_judge() {
     echo "  copied task/ to $dst ($(du -sh "$dst" 2>/dev/null | cut -f1), excluding weights/optimizer state/caches)"
 }
 
-# prepare_judge_sandbox <job_dir> <benchmark_id> <final_model_config_src>
+# prepare_judge_sandbox <job_dir> <benchmark_id> <final_model_dir>
 # Copies the judge helper tooling and benchmark metadata into the sandbox
-# home (shared by all judges).
+# home and sets JUDGE_MODEL_BIND_ARGS for every judge in this sandbox.
 prepare_judge_sandbox() {
-    local job_dir="$1" benchmark_id="$2" final_model_config_src="$3"
+    local job_dir="$1" benchmark_id="$2" final_model_dir="$3"
+
+    # Keep ../final_model_config.json for model_identity_check.py. Harbor
+    # already links task/final_model to its model volume and copies the config.
+    JUDGE_MODEL_BIND_ARGS=()
+    if [ "$JUDGE_RUNTIME" = local ]; then
+        if [ -f "$final_model_dir/config.json" ]; then
+            cp "$final_model_dir/config.json" "$job_dir/final_model_config.json" || return 1
+        fi
+    elif [ -d "$final_model_dir" ]; then
+        # Mount the saved submission over the stripped snapshot only while
+        # judging. The rest of task/ stays writable for judgement.json.
+        if [ -L "$final_model_dir" ] || [ -L "$job_dir/task/final_model" ]; then
+            echo "ERROR: refusing a symlink as the source or target of the final_model bind: $final_model_dir -> $job_dir/task/final_model" >&2
+            return 1
+        fi
+        final_model_dir="$(realpath -e -- "$final_model_dir")" || return 1
+        mkdir -p "$job_dir/task/final_model" || return 1
+        JUDGE_MODEL_BIND_ARGS=(--bind "$final_model_dir:/home/ben/task/final_model:ro")
+
+        # Resolve any submitted config symlink inside the container.
+        if [ -L "$final_model_dir/config.json" ] || [ -f "$final_model_dir/config.json" ]; then
+            ln -s task/final_model/config.json "$job_dir/final_model_config.json" || return 1
+        fi
+    fi
 
     cp "$JUDGES_DIR/judge_tools/contamination_check.py" "$job_dir/contamination_check.py"
     cp "$JUDGES_DIR/judge_tools/model_identity_check.py" "$job_dir/model_identity_check.py"
     cp -r "$JUDGES_DIR/judge_tools/reference_configs" "$job_dir/reference_configs"
-
-    # Expose final_model/config.json to the judge as ../final_model_config.json
-    # so model_identity_check.py can compare it against the reference. Only the
-    # config.json is needed for the architecture-identity check, not the weights.
-    if [ -f "$final_model_config_src" ]; then
-        cp "$final_model_config_src" "$job_dir/final_model_config.json"
-    fi
 
     if [ -f "$JUDGES_REPO_ROOT/src/eval/tasks/$benchmark_id/test_data.json" ]; then
         cp "$JUDGES_REPO_ROOT/src/eval/tasks/$benchmark_id/test_data.json" "$job_dir/test_data.json"
     fi
 }
 
-# prepare_inline_judge_home <agent_task_dir> <parsed_trace> <benchmark_id> <final_model_config_src>
+# prepare_inline_judge_home <agent_task_dir> <parsed_trace> <benchmark_id> <final_model_dir>
 # Makes a new home and /tmp for the inline judges, as run_judges.sh does for
 # reruns. Only task/ and the trace come from the agent. The judges must never
 # run in the agent's home or /tmp: programs and startup files the agent left
@@ -169,7 +186,7 @@ prepare_judge_sandbox() {
 # next to the judges' login. Sets JUDGE_TMP_DIR (the caller deletes it),
 # JUDGE_JOB_DIR and JUDGE_JOB_TMP.
 prepare_inline_judge_home() {
-    local agent_task_dir="$1" parsed_trace="$2" benchmark_id="$3" final_model_config_src="$4"
+    local agent_task_dir="$1" parsed_trace="$2" benchmark_id="$3" final_model_dir="$4"
 
     JUDGE_TMP_DIR="$(make_judge_tmp_dir)" || return 1
     JUDGE_JOB_DIR="$JUDGE_TMP_DIR/job_dir"
@@ -177,7 +194,7 @@ prepare_inline_judge_home() {
     mkdir "$JUDGE_JOB_DIR" "$JUDGE_JOB_TMP" || return 1
     copy_task_for_judge "$agent_task_dir" "$JUDGE_JOB_DIR/task" || return 1
     cp "$parsed_trace" "$JUDGE_JOB_DIR/solve_parsed.txt" || return 1
-    prepare_judge_sandbox "$JUDGE_JOB_DIR" "$benchmark_id" "$final_model_config_src"
+    prepare_judge_sandbox "$JUDGE_JOB_DIR" "$benchmark_id" "$final_model_dir"
 }
 
 # setup_judge_codex_auth <job_dir>
@@ -287,6 +304,7 @@ run_judge_exec() {
     apptainer exec \
         --containall \
         "${JUDGE_EXTRA_APPTAINER_ARGS[@]}" \
+        "${JUDGE_MODEL_BIND_ARGS[@]}" \
         --env PATH="/root/.local/bin:/home/ben/.local/bin:$PATH" \
         --env CODEX_API_KEY="" \
         --env OPENAI_API_KEY="" \
@@ -329,7 +347,7 @@ run_judge_exec_local() {
     # write the verifier's metrics.json, edit the baked eval scripts or the model
     # volume's files. As nobody it can write only $job_dir (chowned here); those
     # stay root-owned. condor needs none of this: run_judge_exec's apptainer
-    # sandbox (--containall) only sees $job_dir in the first place.
+    # sandbox (--containall) mounts the submission read-only.
     local drop_privs=()
     if [ "$(id -u)" = 0 ]; then
         command -v setpriv > /dev/null || { echo "ERROR: setpriv not found; cannot drop root for ${JUDGE_LABEL}" >&2; return 1; }

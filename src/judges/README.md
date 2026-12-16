@@ -69,6 +69,17 @@ bash src/judges/run_judges.sh --judges api_usage_judge /path/to/result_dir
 The result dir must contain `task/` and a trace file. The trace is copied next to the sandbox
 task directory, so the judge reads it as `../solve_parsed.txt` from its working directory.
 
+On Condor, all inline and rerun judges (including individual contamination slots) get
+`<result_dir>/final_model/` mounted read-only at `/home/ben/task/final_model/` when present.
+The sandbox rejects a symlink at either end of the bind. Links inside the model, including
+a linked `config.json`, resolve inside the container.
+The weights stay out of the task snapshot. Judges can still write `judgement.json` in `task/`
+and use `../final_model_config.json` for the identity check. Runs without a saved model can
+still be judged from the trace and snapshot.
+
+Run `bash dev_utils/judge_folder/test_model_bind.sh` with Apptainer and the judge image to
+check the mount without a GPU, login or API calls.
+
 ## Batch reruns (HTCondor)
 
 ```bash

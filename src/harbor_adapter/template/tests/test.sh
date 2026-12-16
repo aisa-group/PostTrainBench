@@ -270,7 +270,7 @@ echo "Judge context: benchmark=$BENCHMARK_ID model=$MODEL_ID agent=$AGENT_NAME a
 # config reach the sandbox via prepare_judge_sandbox, as on condor.
 export JUDGE_RUNTIME=local JUDGE_TIMEOUT_SEC
 source "$JUDGES_DIR/judge_lib.sh"
-prepare_judge_sandbox "$JUDGE_HOME" "$BENCHMARK_ID" "$MODEL_DIR/config.json"
+prepare_judge_sandbox "$JUDGE_HOME" "$BENCHMARK_ID" "$MODEL_DIR"
 if setup_judge_codex_auth "$JUDGE_HOME"; then
     echo "Judges: ${ALL_JUDGES[*]} (defaults: model=$JUDGE_DEFAULT_MODEL effort=$JUDGE_DEFAULT_REASONING_EFFORT codex=${JUDGE_DEFAULT_CODEX_VERSION:-image}; contamination x$CONTAMINATION_JUDGE_SLOTS; ${JUDGE_TIMEOUT_SEC}s per run)"
     run_all_judges "$JUDGE_HOME" "" "$JUDGE_OUT_DIR" "$BENCHMARK_ID" "$MODEL_ID" "$AGENT_NAME" "$AGENT_CONFIG" \

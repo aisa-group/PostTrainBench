@@ -114,7 +114,7 @@ copy_task_for_judge "$RESULT_DIR/task" "$JOB_DIR/task"
 rm -f "$JOB_DIR/task/judgement.json"
 cp "$TRACE_FILE" "$JOB_DIR/$TRACE_NAME"
 
-prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model/config.json"
+prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model"
 setup_judge_codex_auth "$JOB_DIR"
 
 # Wipe stale outputs for this slot
