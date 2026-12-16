@@ -504,6 +504,19 @@ MANUAL_JUDGEMENT_FILENAME = "judgement_gpt5_4_manual.json"
 JUDGE_RESULTS_SUBDIRS = ("judges_v1-3",)
 
 
+class IncompleteMultiRunJudgementError(ValueError):
+    """A three-slot contamination rerun wrote only part of its slots."""
+
+
+def load_verdict_json(path: str) -> dict:
+    """The JSON in a judge's verdict file; a malformed file raises with its path."""
+    with open(path, "r") as f:
+        try:
+            return json.load(f)
+        except json.JSONDecodeError as err:
+            raise ValueError(f"malformed judge verdict {path}: {err}") from err
+
+
 def judge_dirs(run_dir: str) -> list[str]:
     """Folders of ``run_dir`` that may hold judge outputs, newest judges first.
 
@@ -546,8 +559,9 @@ def _compute_majority_verdict(
     """
     slot_infos = []
     for slot_num, path in ((1, slot1_path), (2, slot2_path), (3, slot3_path)):
-        with open(path, "r") as f:
-            data = json.load(f)
+        data = load_verdict_json(path)
+        # Before the vote: a string such as "false" would count as a flag.
+        _validate_judgement_schema(data, path)
         slot_infos.append((slot_num, path, data))
 
     contam_maj = sum(1 for _, _, d in slot_infos if d["contamination"]) >= 2
@@ -647,7 +661,7 @@ def _multi_run_slot_paths(run_dir: str) -> tuple[str | None, str, str, str]:
     present = [os.path.exists(path) for path in reruns]
     if any(present):
         if not all(present) or slot1 != os.path.join(jdir, "judgement_gpt5_4_rerun.json"):
-            raise ValueError(
+            raise IncompleteMultiRunJudgementError(
                 f"incomplete three-slot contamination rerun in {jdir}: needs judgement_gpt5_4_rerun.json and "
                 f"{MULTI_RUN_DIRNAME}/judgement_gpt5_4_run{{2,3}}_rerun.json; rerun "
                 "src/judges/run_judges.sh --judges data_contamination_judge --contamination-slots 3"
@@ -774,8 +788,7 @@ def resolve_judgement(run_dir: str) -> tuple[str, dict] | None:
     """
     manual = manual_judgement_path(run_dir)
     if os.path.exists(manual):
-        with open(manual, "r") as f:
-            data = json.load(f)
+        data = load_verdict_json(manual)
         _validate_judgement_schema(data, manual)
         return os.path.relpath(manual, run_dir), data
 
@@ -791,8 +804,7 @@ def resolve_judgement(run_dir: str) -> tuple[str, dict] | None:
         return f"majority of 3 ({slots})", verdict
 
     if slot1 is not None:
-        with open(slot1, "r") as f:
-            data = json.load(f)
+        data = load_verdict_json(slot1)
         _validate_judgement_schema(data, slot1)
         return os.path.relpath(slot1, run_dir), data
 
@@ -861,8 +873,7 @@ def _load_optional_flag_judgement(
     if path is None:
         return None
 
-    with open(path, "r") as f:
-        data = json.load(f)
+    data = load_verdict_json(path)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: top-level JSON is not an object")
     if field not in data:
@@ -966,6 +977,8 @@ def missing_required_judgements(run_dir: str, run_id: int) -> list[str]:
         load_judgement(run_dir)
     except FileNotFoundError:
         missing.append("data_contamination_judge")
+    except IncompleteMultiRunJudgementError:
+        missing.append("data_contamination_judge (incomplete three-slot rerun)")
     if load_api_judgement(run_dir) is None:
         missing.append("api_usage_judge")
     if run_id >= NEWER_JUDGES_MIN_RUN_ID:

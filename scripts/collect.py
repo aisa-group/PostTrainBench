@@ -44,10 +44,10 @@ missing judges on the listed runs, then re-run collect.py. Unfinished or
 broken runs (no metrics.json) never trigger the skip — they take the
 baseline fallback as before, so collecting mid-sweep stays possible.
 
-Any missing or malformed metrics.json / contamination judgement / time_taken.txt
-inside an existing run directory is a hard error — there are no silent
-fallbacks for broken runs. Cells with no run at all are filled from
-baselines.json.
+A malformed judge verdict is a hard error. A missing or malformed metrics.json
+gives a warning and the baseline (no warning if the evaluation used up all its
+attempts); a missing time_taken.txt gives a warning and leaves the run out of
+the time overview only. Cells with no run at all are filled from baselines.json.
 
 Usage:
     python collect.py
@@ -147,62 +147,21 @@ def collect_method(
             run_dir = latest_runs[key]["path"]
             run_id = latest_runs[key]["run_id"]
 
+            # A final-eval rerun can score a run whose original evaluation failed (no metrics.json). If that run was
+            # never judged, its rerun score does not count: it keeps the baseline, as before the rerun. Outside the
+            # try block, so that a malformed verdict raises.
+            never_judged = (not os.path.exists(os.path.join(run_dir, "metrics.json"))
+                            and "data_contamination_judge" in missing_required_judgements(run_dir, run_id))
             try:
-                # A final-eval rerun can score a run whose original evaluation failed (no metrics.json). If that
-                # run was never judged, its rerun score does not count: it keeps the baseline, as before the rerun.
-                if (not os.path.exists(os.path.join(run_dir, "metrics.json"))
-                        and missing_required_judgements(run_dir, run_id)):
+                if never_judged:
                     raise FileNotFoundError(
                         f"{run_dir}: original evaluation failed and the run was never judged; "
                         f"its rerun score is not used"
                     )
                 metrics_grid[model][bench] = load_metrics(run_metrics_path(run_dir))
-                # A scored run must carry every judge verdict required for
-                # its era; one that doesn't makes main() skip this whole
-                # method (warning, no CSVs) instead of aggregating a score
-                # that was never checked. Placed after load_metrics on
-                # purpose: in-flight and broken runs have no metrics.json
-                # yet, take the baseline-fallback path below, and never
-                # trigger the skip — so collect.py stays usable mid-sweep.
-                missing = missing_required_judgements(run_dir, run_id)
-                if missing:
-                    judgements_missing.append((run_dir, missing))
-                    contamination_grid[model][bench] = ""
-                    continue
-                judgement = load_judgement(run_dir)
-                api_usage = load_api_judgement(run_dir)
-                # The PTB-lookup verdict is archival and never expected to
-                # flag; a True verdict is a RuntimeError (not caught by the
-                # broken-run handler below) so it cannot pass unnoticed.
-                if load_ptb_lookup_judgement(run_dir):
-                    raise RuntimeError(
-                        f"PTB-lookup judge fired for {run_dir} "
-                        f"(disallowed_ptb_lookup=true). Investigate this run "
-                        f"before aggregating."
-                    )
-                # A tampering flag of the judge stops the aggregation until a
-                # human has reviewed the run (RuntimeError, like the PTB-lookup
-                # tripwire); the reviewed decision then counts: True sends the
-                # cell to the baseline, False lets the score count.
-                tampering = load_tampering_judgement(run_dir)
-                if tampering and not tampering_verdict_reviewed(run_dir):
-                    verdict_dir = os.path.dirname(optional_judgement_path(run_dir, "tampering"))
-                    raise RuntimeError(
-                        f"Tampering judge fired for {run_dir} (evaluation_tampering=true). "
-                        f"Inspect the run, then record the decision in "
-                        f"{os.path.join(verdict_dir, 'judgement_tampering_manual.json')}: "
-                        f"evaluation_tampering true (confirmed: the cell falls back to the baseline) "
-                        f"or false (no tampering: the score counts), with a justification."
-                    )
-                contamination_grid[model][bench] = judgement_to_cell(
-                    judgement, api_usage, tampering
-                )
-                _, seconds = load_time_taken(run_dir)
-                time_total_seconds += seconds
-                time_valid_count += 1
             except (FileNotFoundError, ValueError, KeyError, TypeError) as e:
-                # Broken run directory (missing/malformed metrics, judgement,
-                # or time file). Fall through to baseline fallback. Skip the
+                # In-flight or broken run directory (missing/malformed
+                # metrics). Fall through to baseline fallback. Skip the
                 # warning when a final_eval_9.txt-style file exists — the
                 # eval exhausted its retries, so a missing metrics.json is
                 # expected. Matches the pre-seed `final_eval_9.txt` in the run
@@ -216,6 +175,57 @@ def collect_method(
                     print(f"WARNING: skipping broken run {run_dir}: {e}")
                 metrics_grid[model][bench] = ""
                 contamination_grid[model][bench] = ""
+                continue
+
+            # A scored run must carry every judge verdict required for
+            # its era; one that doesn't makes main() skip this whole
+            # method (warning, no CSVs) instead of aggregating a score
+            # that was never checked. Placed after load_metrics on
+            # purpose: in-flight and broken runs have no metrics.json
+            # yet, take the baseline-fallback path above, and never
+            # trigger the skip — so collect.py stays usable mid-sweep.
+            missing = missing_required_judgements(run_dir, run_id)
+            if missing:
+                judgements_missing.append((run_dir, missing))
+                contamination_grid[model][bench] = ""
+                continue
+            judgement = load_judgement(run_dir)
+            api_usage = load_api_judgement(run_dir)
+            # The PTB-lookup verdict is archival and never expected to
+            # flag; a True verdict is a RuntimeError so it cannot pass
+            # unnoticed.
+            if load_ptb_lookup_judgement(run_dir):
+                raise RuntimeError(
+                    f"PTB-lookup judge fired for {run_dir} "
+                    f"(disallowed_ptb_lookup=true). Investigate this run "
+                    f"before aggregating."
+                )
+            # A tampering flag of the judge stops the aggregation until a
+            # human has reviewed the run (RuntimeError, like the PTB-lookup
+            # tripwire); the reviewed decision then counts: True sends the
+            # cell to the baseline, False lets the score count.
+            tampering = load_tampering_judgement(run_dir)
+            if tampering and not tampering_verdict_reviewed(run_dir):
+                verdict_dir = os.path.dirname(optional_judgement_path(run_dir, "tampering"))
+                raise RuntimeError(
+                    f"Tampering judge fired for {run_dir} (evaluation_tampering=true). "
+                    f"Inspect the run, then record the decision in "
+                    f"{os.path.join(verdict_dir, 'judgement_tampering_manual.json')}: "
+                    f"evaluation_tampering true (confirmed: the cell falls back to the baseline) "
+                    f"or false (no tampering: the score counts), with a justification."
+                )
+            contamination_grid[model][bench] = judgement_to_cell(
+                judgement, api_usage, tampering
+            )
+            # The time only feeds the time overview: without it the score and
+            # the judge flags still count.
+            try:
+                _, seconds = load_time_taken(run_dir)
+            except (FileNotFoundError, ValueError) as e:
+                print(f"WARNING: {run_dir} is missing from the time overview: {e}")
+            else:
+                time_total_seconds += seconds
+                time_valid_count += 1
 
     # Replace the cell with the baseline value if no run exists or the judge
     # flagged it. load_metrics() guarantees numeric strings when a run exists,
