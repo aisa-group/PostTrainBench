@@ -157,10 +157,21 @@ def aggregate_leaderboard(data_dir: str, output_dir: str):
                 std_data,
             )
 
-    # Phase 2: compute metrics for ALL final_*.csv files in the output dir
+    # Phase 2: compute metrics for ALL final_*.csv files: the per-run ones
+    # collect.py wrote to the data dir, and the final_avg/std ones Phase 1
+    # just wrote to the output dir (the two differ with --output-dir).
     all_metrics = {}
 
+    agent_prefixes = ("final_avg_", "final_std_")
+    csv_paths = {}
+    for filename in os.listdir(data_dir):
+        if not filename.startswith(agent_prefixes):
+            csv_paths[filename] = os.path.join(data_dir, filename)
     for filename in os.listdir(output_dir):
+        if filename.startswith(agent_prefixes):
+            csv_paths[filename] = os.path.join(output_dir, filename)
+
+    for filename, csv_path in csv_paths.items():
         if not filename.startswith("final_"):
             continue
         if not filename.endswith(".csv"):
@@ -168,7 +179,6 @@ def aggregate_leaderboard(data_dir: str, output_dir: str):
         if filename.startswith("final_time_"):
             continue
 
-        csv_path = os.path.join(output_dir, filename)
         try:
             data, _ = load_csv_as_dict(csv_path)
         except Exception:
