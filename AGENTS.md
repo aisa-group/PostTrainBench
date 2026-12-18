@@ -434,7 +434,12 @@ directory, which is always the repo root).
 - **HTCondor for scheduling**: Job submission via `.sub` files. Scheduler `error`/`output`/`log`
   files are written under `logs/` (gitignored), never to the repo root.
 - **Apptainer for containers**: Container definitions in `.def` files; built `.sif` files live in
-  `$POST_TRAIN_BENCH_CONTAINERS_DIR`
+  `$POST_TRAIN_BENCH_CONTAINERS_DIR`. Since 2026-12-18 the agents and the judges run in `standard.sif` (the `.env`
+  default, `JUDGE_CONTAINER` in `judge_lib.sh`, `single_task_{astra,opus5,muse}.sub`), the final evaluation in
+  `vllm_debug.sif`. The per-model images `gpt_5_5`, `gpt_6_astra`, `opus_5`, `kimi` and `muse_1_1` were deleted then;
+  they differed from `standard` only in preinstalled agent CLIs (`solve.sh` installs its CLI at job start, the judges
+  their codex) and the `inspect_ai_vllm_stdout` fork. Their `.def` files stay. Only `kimi_claude` used its image's CLI
+  (claude-code 2.1.198, no runtime install): `single_task_kimi.sub` fails until `kimi.sif` is built again.
 - **Sandbox layout**: Inside the container, the home is `/home/ben` and the working dir is
   `/home/ben/task`. The agent must place its trained checkpoint at `task/final_model/`.
 
@@ -769,7 +774,7 @@ A failure names the condor file and the Harbor file that disagree. The mirrored 
 
 | condor | Harbor |
 |---|---|
-| `containers/opus_5.def` (agent image) | `src/harbor_adapter/template/environment/Dockerfile` |
+| `containers/opus_5.def` (agent image until 2026-12-18; condor now uses `standard.sif`, see the Harbor README) | `src/harbor_adapter/template/environment/Dockerfile` |
 | eval container `.def` (`run_final_eval.sh`) and judge container `.def` (`judge_lib.sh` `JUDGE_CONTAINER`) | `src/harbor_adapter/template/tests/Dockerfile` |
 | constant `--env` values in `run_task.sh` / `run_final_eval.sh` / `judge_lib.sh` | `ENV` lines in both Dockerfiles |
 | `agents/claude/solve.sh` settings and flags, `src/utils/update_agent_cli.sh` packages | `src/harbor_adapter/run_modal_task.sh` |

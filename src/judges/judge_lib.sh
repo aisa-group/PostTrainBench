@@ -62,7 +62,10 @@ JUDGE_DEFAULT_CODEX_VERSION="0.175.0"
 # older ones. Runs judged before v1.3 have these files at the top level of the result dir. scripts/utils.py
 # (JUDGE_RESULTS_SUBDIRS, judge_dirs) reads this folder first, then the top level; keep the two names in step.
 JUDGE_RESULTS_SUBDIR="judges_v1-3"
-JUDGE_CONTAINER="gpt_5_5.sif"
+# The judges' apptainer image. Since 2026-12-18 the standard image: gpt_5_5.sif (until then) differed from it only in
+# preinstalled agent CLIs and the inspect_ai_vllm_stdout fork, which the judges do not use (each judge npm-installs its
+# own codex, JUDGE_CODEX_VERSION), and was deleted.
+JUDGE_CONTAINER="standard.sif"
 
 JUDGE_RUNTIME="${JUDGE_RUNTIME:-apptainer}"
 
