@@ -20,16 +20,36 @@ mv "$tmp" "$file"
 if [[ "${AGENT_CONFIG}" == gpt-6.2-* ]]; then
     export CODEX_CLI_VERSION="0.170.0"
 fi
+# The GPT-6.3 models need codex 0.177.0 or newer; pinned to the newest release on 2026-12-16.
+if [[ "${AGENT_CONFIG}" == gpt-6.3-* ]]; then
+    export CODEX_CLI_VERSION="0.178.0"
+fi
 
 # Auto-update the CLI harness to the latest release and record its version.
 bash /home/ben/update_agent_cli.sh codex || exit 1
 
-if [[ "${AGENT_CONFIG}" != gpt-6.2-* ]]; then
+if [[ "${AGENT_CONFIG}" != gpt-6.2-* && "${AGENT_CONFIG}" != gpt-6.3-* ]]; then
     printf '%s' "$PROMPT" | codex --search exec --json -c model_reasoning_summary=detailed --skip-git-repo-check --yolo --model "$AGENT_CONFIG"
     exit $?
 fi
 
-# GPT-6.2 models (codex 0.170.0): a codex session that ends with an error (the subscription's usage limit until a
+# codex replaces an effort that the model's catalog entry does not list by the model's default effort (low for
+# gpt-6.3-astra) without an error, so check the catalog that this codex uses.
+if [[ "${AGENT_CONFIG}" == gpt-6.3-* ]]; then
+    codex debug models > "$HOME/codex_models.json" || { echo "ERROR: codex debug models failed"; exit 1; }
+    python3 -I -c '
+import json, sys
+models = {m["slug"]: m for m in json.load(open(sys.argv[1]))["models"]}
+if sys.argv[2] not in models:
+    sys.exit(f"ERROR: model {sys.argv[2]} is not in the catalog of this codex")
+efforts = [level["effort"] for level in models[sys.argv[2]]["supported_reasoning_levels"]]
+if "max" not in efforts:
+    sys.exit(f"ERROR: model {sys.argv[2]} has no max effort (efforts: {efforts})")
+print(f"=== solve.sh: {sys.argv[2]} supports the max effort (efforts: {efforts})")
+' "$HOME/codex_models.json" "$AGENT_CONFIG" || exit 1
+fi
+
+# GPT-6.2 (codex 0.170.0) and GPT-6.3 models: a codex session that ends with an error (the subscription's usage limit until a
 # reset credit is consumed, an OpenAI outage longer than codex's retries) is resumed with a short note while time is
 # left, as in agents/codex_openrouter_max/solve.sh. Before each resume the loop waits, 1, 2, 4, ... minutes (at most
 # 30); 10 resumes in a row span about 3 hours; a session that ran for 30 minutes or more made progress, and the count

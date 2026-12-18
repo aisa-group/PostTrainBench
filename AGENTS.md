@@ -85,7 +85,8 @@ PostTrainBench/
    (`update: skipped`). To install an exact version instead of latest, set
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
-   `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 models)
+   `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 and
+   GPT-6.3 models, `codex_non_api_persistent`)
    override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_glm54_exa` and `opencode_ergo_exa_probe` 1.19.6 unless `.env` sets one
    (`antigravity_neon` does not use the helper: its `solve.sh` downloads agy 1.5.25 and checks its sha512). A pin is strict: it overrides
    `POST_TRAIN_BENCH_SKIP_CLI_UPDATE`, and a failed install aborts
@@ -107,7 +108,8 @@ unset inside the sandbox). A missing `api_keys.json` is a hard error. See "API K
 below. With the allowlist in place there is **no** need to `unset`/blank keys inside `solve.sh`.
 
 Currently supported agents include: `antigravity_neon`, `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
-`codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
+`codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_non_api_persistent`, `codex_openrouter_max`,
+`codexhigh`, `codexlow`,
 `cursor_cli`,
 `gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
 
@@ -149,6 +151,16 @@ The GPT-6.2 Astra grids (2026-11) are split over two method directories each: ce
 (`codex_non_api_max`, which for `gpt-6.2-*` pins codex 0.170.0 and has the same resume loop after an error exit) and
 cells through OpenRouter (`codex_openrouter_max`). `scripts/collect.py` collects such a grid as one method
 (`MERGED_METHODS` in `scripts/utils.py`).
+
+`codex_non_api_persistent` is `codex_non_api_max` (ChatGPT subscription, resume loop after an error exit) in codex's
+persistent mode: `model_reasoning_effort = "persistent"` on codex 0.177.3 (pinned in `solve.sh`; the effort needs 0.177.0
+or newer), for the models whose codex catalog lists that effort (on 2026-12-12 only `gpt-6.3-astra`). codex sends it
+to the Responses API as effort `disabled` (the model still reasons) and adds two developer messages from its model
+catalog: the persistent-mode instructions (do not end the turn while useful work remains) and a turn budget of 24 hours
+("The task deadline is <start + 24 h>"); the task prompt's 10 hours are not passed to codex. codex would replace an
+effort the model does not list by the model's default (low) without an error, so `solve.sh` checks the catalog first
+(`codex debug models`, saved as `agent_logs/codex_models.json`). The session rollouts are kept in
+`agent_logs/codex_sessions`. Test: `dev_utils/codex_persistent/smoke_test.sub`.
 
 `cursor_cli` uses the Cursor CLI (`agent`) with subscription auth: `solve.sh` installs the CLI
 via the official curl installer (`cursor.com/install`, drops `agent` + `cursor-agent` symlinks in
