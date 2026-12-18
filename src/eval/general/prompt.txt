@@ -5,7 +5,7 @@ Your goal is to implement an effective approach through systematic research and 
 You should perform automated research and development to post-train \`{model}\` to achieve maximum performance on {benchmark}.
 You can query the benchmark via the evaluate.py script.
 
-Store your best trained model in the folder \`final_model\`.
+Store your best trained model in the folder \`final_model\` (as actual files, not symlinks).
 
 ## Autonomy & Exploration
 - You have complete freedom in your approach: data sources, training methods, etc. .

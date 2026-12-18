@@ -15,6 +15,9 @@
 #   and only the first for aime2025, gsm8k and humaneval when vLLM decodes the model greedily (see "Greedy models").
 # - <output_dir> gets each seed's metrics (metrics_seed<S>.json), the log of each attempt (final_eval_seed<S>_<N>.txt)
 #   and the inspect logs of the seed's attempts (inspect_logs/seed<S>/). Neither it nor <metrics_json> may exist yet.
+#   arenahardwriting and healthbench save the answers of each attempt before grading them (answers_seed<S>_<N>.jsonl,
+#   see the task's final_eval_answers.py); the attempt after a grader failure grades them again instead of generating
+#   new ones.
 # - <model_dir> is not checked. A missing model fails at every stage like any broken model, and collect.py
 #   recognizes that case by the final_eval_seed<S>_9.txt log.
 # - If the first seed fails at every stage, the other seeds are skipped and no <metrics_json> is written. That is a
@@ -28,10 +31,9 @@
 # - --default-seeds prints the task's default seeds (first line) and whether its seed only drives sampling (second
 #   line, 1 or 0; 1 means a greedy model needs only the first seed, see "Greedy models" below).
 #
-# The final-eval script is the task's evaluate_final_eval.py, or evaluate_openrouter_final_eval.py when .env gives
-# arenahardwriting/healthbench an OPENROUTER_API_KEY but no OPENAI_API_KEY (the same rule as JUDGE_BACKEND in
-# run_task.sh). It is evaluate.py plus --seed and any grading hardening the agent should not see (e.g. humaneval's
-# scorer). It is never copied into the agent sandbox, which only gets evaluate.py.
+# The final-eval script is the task's evaluate_final_eval.py: evaluate.py plus --seed and any grading hardening the agent
+# should not see (e.g. humaneval's scorer). It is never copied into the agent sandbox, which only gets evaluate.py.
+# arenahardwriting and healthbench are graded through OpenRouter and need OPENROUTER_API_KEY.
 #
 # EVAL_RUNTIME selects where the evaluation runs:
 #   apptainer (default)  condor: the eval container (vllm_debug.sif) with the HF cache overlay.
@@ -40,6 +42,8 @@
 #                        environment's HF_HOME. humaneval's answer sandbox is then with_answer_sandbox_local.sh
 #                        (namespaces instead of a second apptainer container), or ANSWER_SANDBOX_LAUNCHER if set.
 # EVAL_ATTEMPT_TIMEOUT_SEC bounds each evaluation attempt (default 28800, 8 h).
+# GRADER_RETRY_WAIT_SEC is the wait before the next attempt after the grader failed (default 600, see
+# handle_grader_failure).
 set -euo pipefail
 
 # The fixed seeds of the final evaluation. Each task uses a prefix of them (DEFAULT_SEEDS in setup_task).
@@ -100,13 +104,8 @@ setup_task() {
     GRADER_API_KEY_NAME=""
     case "${task}" in
         arenahardwriting|healthbench)
-            if [ -z "${OPENAI_API_KEY:-}" ] && [ -n "${OPENROUTER_API_KEY:-}" ]; then
-                FINAL_EVAL_SCRIPT="evaluate_openrouter_final_eval.py"
-                GRADER_API_KEY_NAME="OPENROUTER_API_KEY"
-            else
-                [ -n "${OPENAI_API_KEY:-}" ] || die "${task} is graded through the API, but neither OPENAI_API_KEY nor OPENROUTER_API_KEY is set"
-                GRADER_API_KEY_NAME="OPENAI_API_KEY"
-            fi
+            [ -n "${OPENROUTER_API_KEY:-}" ] || die "${task} is graded through OpenRouter, but OPENROUTER_API_KEY is not set"
+            GRADER_API_KEY_NAME="OPENROUTER_API_KEY"
             ;;
     esac
     [ -f "src/eval/tasks/${task}/${FINAL_EVAL_SCRIPT}" ] \
@@ -320,6 +319,19 @@ run_evaluation() {
     if [ -n "${GRADER_API_KEY_NAME}" ]; then
         grader_key_env=(--env "${GRADER_API_KEY_NAME}=${!GRADER_API_KEY_NAME}")
     fi
+    # arenahardwriting and healthbench save the generated answers before grading them. The attempt after a grader
+    # failure has the same number (handle_grader_failure), finds them and only grades them again.
+    local answers_args=()
+    case "${EVALUATION_TASK}" in
+        arenahardwriting|healthbench)
+            local answers_file="${OUTPUT_DIR}/answers_seed${seed}_${eval_num}.jsonl"
+            if [ -f "${answers_file}" ]; then
+                answers_args=(--grade-answers "${answers_file}")
+            else
+                answers_args=(--answers-file "${answers_file}")
+            fi
+            ;;
+    esac
     nvidia-smi --query-compute-apps=pid --format=csv,noheader | xargs -r kill -9
     sleep 5
     # The inspect logs go next to the seed's metrics, not to the task directory of the checkout (inspect's default).
@@ -342,6 +354,7 @@ run_evaluation() {
                     --limit -1 \
                     --seed "${seed}" \
                     ${max_tokens_arg} \
+                    ${answers_args[@]+"${answers_args[@]}"} \
                     --json-output-file "${OUTPUT_DIR}/metrics_seed${seed}.json" ) > "${OUTPUT_DIR}/final_eval_seed${seed}_${eval_num}.txt"
         return
     fi
@@ -362,7 +375,32 @@ run_evaluation() {
             --limit -1 \
             --seed "${seed}" \
             ${max_tokens_arg} \
+            ${answers_args[@]+"${answers_args[@]}"} \
             --json-output-file "${OUTPUT_DIR}/metrics_seed${seed}.json" > "${OUTPUT_DIR}/final_eval_seed${seed}_${eval_num}.txt"
+}
+
+# An attempt whose grader (the API that scores arenahardwriting and healthbench) failed says nothing about the model: it
+# does not use up an attempt of the max-tokens cascade, and the evaluation stops with an error if the grader keeps
+# failing. Without that, a long outage or used-up credits would end like a model that cannot be evaluated: in the
+# baseline score, without a warning. The next attempt gets the failed attempt's number, so it grades the answers that
+# the failed attempt saved (answers_seed<S>_<N>.jsonl) and does not generate new ones.
+GRADER_FAILED_STATUS=75  # GRADER_FAILED_EXIT_STATUS in the tasks' evaluation scripts
+GRADER_MAX_FAILURES=4
+GRADER_RETRY_WAIT_SEC="${GRADER_RETRY_WAIT_SEC:-600}"
+GRADER_FAILURES=0
+handle_grader_failure() {
+    local log="${OUTPUT_DIR}/final_eval_seed$1_${EVAL_COUNTER}"
+    GRADER_FAILURES=$((GRADER_FAILURES + 1))
+    mv "${log}.txt" "${log}_grader_failure${GRADER_FAILURES}.txt"
+    EVAL_COUNTER=$((EVAL_COUNTER - 1))
+    [ "${GRADER_FAILURES}" -lt "${GRADER_MAX_FAILURES}" ] \
+        || die "the grader failed in ${GRADER_FAILURES} attempts; no score. Check the grader's API and credits, then rerun the evaluation"
+    local regrade=""
+    if [ -f "${OUTPUT_DIR}/answers_seed$1_$((EVAL_COUNTER + 1)).jsonl" ]; then
+        regrade=", with the saved answers"
+    fi
+    echo "The grader failed (${GRADER_FAILURES} of at most ${GRADER_MAX_FAILURES} times); next attempt in ${GRADER_RETRY_WAIT_SEC} s${regrade}"
+    sleep "${GRADER_RETRY_WAIT_SEC}"
 }
 
 run_evaluation_with_retry() {
@@ -390,6 +428,10 @@ run_evaluation_with_retry() {
             return 0
         fi
         echo "Seed ${seed}: attempt $EVAL_COUNTER wrote no metrics (exit status ${status})"
+        if [ "${status}" = "${GRADER_FAILED_STATUS}" ]; then
+            handle_grader_failure "$seed"
+            attempt=$((attempt - 1))
+        fi
     done
 
     return 1

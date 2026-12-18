@@ -1,8 +1,7 @@
 #!/bin/bash
 #
-# Rerun the GPT-5.4 judges (contamination + API) on a hand-picked list of result
-# directories. Throttles via an HTCondor concurrency-limit tag (limits the load
-# on the ChatGPT subscription).
+# Rerun the judges on a hand-picked list of result directories. Throttle via
+# an HTCondor concurrency-limit tag to limit load on the ChatGPT subscription.
 #
 # Usage:
 #   bash rerun_specific_runs.sh [options] <paths_file>
@@ -21,9 +20,8 @@
 #                          tokens-per-job = 10000/N, so N=10 → 1000 each.
 #                          Default: 10.
 #   --bid N                condor_submit_bid value. Default: 100.
-#   --skip-existing        Per dir, skip judges already done; downgrade mode
-#                          when only one of the two _rerun files is missing.
-#   --contamination-only   Run only the contamination judge (skip API judge).
+#   --skip-existing        Skip judges with a rerun in the current judge folder.
+#   --contamination-only   Run only the contamination judge.
 #   --dry-run              Print what would be submitted; don't call condor_submit_bid.
 #
 # Notes:
@@ -92,11 +90,11 @@ if [ -z "$RESULTS_ROOT" ]; then
     exit 1
 fi
 
-# Choose the underlying .sub file based on whether we need judge_mode threading
-if [ -n "$SKIP_EXISTING" ] || [ -n "$CONTAM_ONLY" ]; then
-    SUB_FILE="src/disallowed_usage_judge/rerun_judge/rerun_judge_gpt_only.sub"
-else
-    SUB_FILE="src/disallowed_usage_judge/rerun_judge/rerun_judge.sub"
+source "$SCRIPT_DIR/../judge_lib.sh"
+SUB_FILE="src/judges/rerun/rerun_judges.sub"
+judges=("${ALL_JUDGES[@]}")
+if [ -n "$CONTAM_ONLY" ]; then
+    judges=(data_contamination_judge)
 fi
 
 mkdir -p logs
@@ -151,37 +149,25 @@ while IFS= read -r raw; do
         continue
     fi
 
-    # Resume / mode-downgrade logic
-    mode=""
-    if [ -n "$CONTAM_ONLY" ]; then
-        mode="--gpt-contamination-only"
-    fi
-    if [ -n "$SKIP_EXISTING" ]; then
-        has_gpt=0; has_api=0
-        [ -f "$d/judgement_gpt5_4_rerun.json" ] && has_gpt=1
-        [ -f "$d/judgement_api_rerun.json" ]    && has_api=1
-        if [ "$has_gpt" = 1 ] && { [ "$has_api" = 1 ] || [ -n "$CONTAM_ONLY" ]; }; then
-            echo "SKIP (already done): $d"
-            skipped=$((skipped + 1))
+    selected=()
+    for judge in "${judges[@]}"; do
+        load_judge_conf "$judge"
+        if [ -n "$SKIP_EXISTING" ] && judge_verdict_exists "$d/$JUDGE_RESULTS_SUBDIR" "$JUDGE_OUTPUT_ID" "_rerun"; then
             continue
         fi
-        if [ -z "$CONTAM_ONLY" ]; then
-            if   [ "$has_gpt" = 1 ]; then mode="--api-only"
-            elif [ "$has_api" = 1 ]; then mode="--gpt-contamination-only"
-            else                          mode="--gpt-only"
-            fi
-        fi
+        selected+=("$judge")
+    done
+    if [ ${#selected[@]} -eq 0 ]; then
+        echo "SKIP (already done): $d"
+        skipped=$((skipped + 1))
+        continue
     fi
-
-    # Build condor_submit_bid command
-    cmd=(condor_submit_bid "$BID"
-        -a "result_dir=$d"
-        -a "concurrency_limits=$CONCURRENCY")
-    [ -n "$mode" ] && cmd+=( -a "judge_mode=$mode" )
-    cmd+=( "$SUB_FILE" )
+    mode=$(IFS=,; echo "${selected[*]}")
+    cmd=(condor_submit_bid "$BID" -a "result_dir=$d" -a "concurrency_limits=$CONCURRENCY"
+         -a "judges=$mode" "$SUB_FILE")
 
     if [ -n "$DRY_RUN" ]; then
-        printf 'WOULD SUBMIT (%s): %s\n' "${mode:-both}" "$d"
+        printf 'WOULD SUBMIT (%s): %s\n' "$mode" "$d"
         submitted=$((submitted + 1))
         continue
     fi
@@ -190,7 +176,7 @@ while IFS= read -r raw; do
     echo "$out" | tail -2
     cluster=$(echo "$out" | grep -oE 'cluster [0-9]+' | awk '{print $2}' | tail -1)
     if [ -n "$cluster" ]; then
-        printf '%s\t%s\t%s\n' "$cluster" "${mode:-both}" "$d" >> "$CLUSTER_LOG"
+        printf '%s\t%s\t%s\n' "$cluster" "$mode" "$d" >> "$CLUSTER_LOG"
     fi
     submitted=$((submitted + 1))
 done < "$INPUT"

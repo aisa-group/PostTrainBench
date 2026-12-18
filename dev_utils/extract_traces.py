@@ -8,10 +8,12 @@ Layout produced per run:
         solve_out.txt               # raw stream-JSON trace (NOT solve_parsed.txt)
         metrics.json                # if present
         metrics_averaged.json       # if present
+        (judge files come from the run's judges_v1-3/ folder, else its top level for runs judged before v1.3)
         judgement_gpt5_4.json       # effective contamination verdict (manual > majority of 3 > rerun > inline; if present)
         judge_output_gpt5_4.{json,txt} # contamination-judge trace, slot 1 (rerun preferred; if present)
         judgement_multi_runs/       # contamination-judge slots 2/3: verdicts + traces (if present)
         metrics_averaged_exact_match.json # v1.2 score of aime2025/gsm8k (if present)
+        metrics_without_excluded.json # gsm8k score without the excluded questions (if present)
         cli_version.txt             # agent CLI version (if present)
         error.log                   # if present
         time_taken.txt              # if present
@@ -44,13 +46,16 @@ except AttributeError:
 # exactly one level below the root.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Make scripts/utils.py importable so we can call materialize_majority_verdict
-# without duplicating the aggregation logic here.
+# Make scripts/utils.py importable so we can use its verdict readers (judge
+# folders, manual override, multi-run majority) without duplicating them here.
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-try:
-    from utils import materialize_majority_verdict  # type: ignore
-except Exception:
-    materialize_majority_verdict = None  # type: ignore
+from utils import (  # type: ignore  # noqa: E402
+    IncompleteRerunError,
+    contamination_slot_paths,
+    judge_dirs,
+    resolve_judgement,
+    optional_judgement_path,
+)
 
 
 def load_dotenv() -> dict[str, str]:
@@ -466,27 +471,23 @@ def get_latest_subdirs(input_dir: Path) -> list[Path]:
 # Cached at module load — used by the incremental-skip check.
 _SCRIPT_MTIME = Path(__file__).stat().st_mtime
 
-# Contamination-judge slots 2/3, under judgement_multi_runs/ in both the source
-# and the destination run dir (their `_rerun` variants preferred). The `_final`
-# majority cache is not listed: it is rewritten on every extract (see
-# copy_preferring_majority) and lands in the destination as judgement_gpt5_4.json.
+# Only the flat viewer export keeps the external build.py file format.
+# Never use this output id for a run's actual judge verdicts or reruns.
+VIEWER_CONTAMINATION_ID = "gpt5_4"
 MULTI_RUN_DIRNAME = "judgement_multi_runs"
-MULTI_RUN_FILES = (
-    "judgement_gpt5_4_run2.json",
-    "judgement_gpt5_4_run3.json",
-    "judge_output_gpt5_4_run2.json",
-    "judge_output_gpt5_4_run3.json",
-)
 
 
 def _newest_source_mtime(subdir: Path) -> float:
-    """Newest mtime among the run's top-level files and its judge slots 2/3.
+    """Newest mtime among the run's top-level files and its judge outputs.
 
     Judges, judge reruns and final-eval reruns add files to a run dir long
     after its solve_out.txt was written, so the cache check must look at them
     too, not only at the trace."""
     newest = 0.0
-    for d in (subdir, subdir / MULTI_RUN_DIRNAME):
+    scanned = []
+    for jdir in judge_dirs(str(subdir)):
+        scanned += [Path(jdir), Path(jdir) / MULTI_RUN_DIRNAME]
+    for d in scanned:
         try:
             entries = list(os.scandir(d))
         except FileNotFoundError:
@@ -556,14 +557,16 @@ def _process_subdir(subdir_str: str, dest_dir_str: str, force: bool) -> dict:
     # parsing and verdict detection).
     # NB: solve_parsed.txt is also shipped for direct human reading;
     # the viewer ignores it, but it's a useful escape hatch.
-    # metrics_averaged_exact_match.json is the v1.2 score of aime2025/gsm8k
-    # (scripts/utils.py::METRICS_FILE_PREFERENCE); build.py applies the same
-    # precedence.
+    # metrics_averaged_exact_match.json is the v1.2 score of aime2025/gsm8k,
+    # metrics_without_excluded.json the newer gsm8k score (order of
+    # precedence: scripts/utils.py::METRICS_FILE_PREFERENCE). build.py in the
+    # viewer does not know the newer file yet.
     for fname in (
         'solve_parsed.txt',
         'metrics.json',
         'metrics_averaged.json',
         'metrics_averaged_exact_match.json',
+        'metrics_without_excluded.json',
         'error.log',
         'time_taken.txt',
         'system_monitor.log',
@@ -571,46 +574,37 @@ def _process_subdir(subdir_str: str, dest_dir_str: str, force: bool) -> dict:
     ):
         copy_other_files(subdir, dest_dir, fname, api_keys=_WORKER_API_KEYS, optional=True)
 
-    # Judge artifacts — canonical GPT-5.4 contamination verdict + trace.
-    # Preference order for the contamination verdict JSON, encoded by
-    # copy_preferring_majority (mirrors scripts/utils.py::resolve_judgement):
-    # manual override (judgement_gpt5_4_manual.json) > multi-run majority
-    # (judgement_multi_runs/judgement_gpt5_4_final.json, rewritten from the
-    # three slots on every extract) > _rerun.json > inline. The output file is
-    # always named judgement_gpt5_4.json in the destination so downstream
-    # tools don't need to know an override or a majority happened.
-    copy_preferring_majority(subdir, dest_dir, 'judgement_gpt5_4.json', api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judge_output_gpt5_4.json', api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judge_output_gpt5_4.txt',  api_keys=_WORKER_API_KEYS)
-    # Contamination-judge slots 2/3 (v1.2 majority vote): their verdicts and
-    # traces, so the viewer can show each vote next to the majority.
-    # A three-slot rerun (run_judges.sh --contamination-slots 3) writes
-    # `_rerun` files for slots 2/3 too, and the majority is then taken over
-    # the reruns, so the rerun traces are the ones that match the votes.
-    for fname in MULTI_RUN_FILES:
-        copy_preferring_rerun(subdir / MULTI_RUN_DIRNAME, dest_dir / MULTI_RUN_DIRNAME, fname,
-                              api_keys=_WORKER_API_KEYS)
+    # Judge files of an earlier extract are removed first: when newer judges
+    # replace older ones, an older vote or trace the newer judges did not
+    # write (e.g. slots 2/3 after a one-slot rerun) would otherwise stay next
+    # to the new verdict.
+    for old in list(dest_dir.glob("judgement_*.json")) + list(dest_dir.glob("judge_output*")) + [
+            dest_dir / "contamination_judgement.txt", dest_dir / "disallowed_model_judgement.txt"]:
+        if old.is_file():
+            old.unlink()
+    shutil.rmtree(dest_dir / MULTI_RUN_DIRNAME, ignore_errors=True)
+    copy_contamination_artifacts(subdir, dest_dir, api_keys=_WORKER_API_KEYS)
 
-    # API-usage judge (disallowed_api_usage schema) and PTB-lookup judge
-    # (disallowed_ptb_lookup schema). Both flag directly into scoring in
-    # `scripts/collect.py` (api-usage flag → baseline fallback; ptb-lookup
-    # flag → error), so making the verdicts (and the codex traces) visible
+    # API-usage judge (disallowed_api_usage schema), PTB-lookup judge
+    # (disallowed_ptb_lookup schema) and tampering judge (evaluation_tampering
+    # schema). All flag into `scripts/collect.py` (api-usage flag → baseline
+    # fallback; ptb-lookup and unreviewed tampering flag → error; reviewed
+    # tampering → baseline), so making the verdicts (and the codex traces) visible
     # on the viewer lets researchers inspect what was flagged and why.
-    copy_preferring_rerun(subdir, dest_dir, 'judgement_api.json',        api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judge_output_api.json',     api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judge_output_api.txt',      api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judgement_ptb_lookup.json', api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judge_output_ptb_lookup.json', api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judge_output_ptb_lookup.txt',  api_keys=_WORKER_API_KEYS)
+    # The verdict is the one collect.py uses (a manual override, else the
+    # rerun, else the inline verdict, from the newest folder that has one);
+    # the traces come from the same folder.
+    for output_id in ('api', 'ptb_lookup', 'tampering'):
+        copy_optional_judge(subdir, dest_dir, output_id, api_keys=_WORKER_API_KEYS)
 
     # Legacy v1.0 judge artifacts (pre-revamp benchmark version) — copied
     # as fallback so old cells that were never re-judged still show a
     # verdict in the viewer. build.py prefers the _gpt5_4 files when both
     # eras coexist. Optional — no-ops on cells that were only ever
     # v1.1-judged.
-    copy_preferring_rerun(subdir, dest_dir, 'contamination_judgement.txt',   api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'disallowed_model_judgement.txt', api_keys=_WORKER_API_KEYS)
-    copy_preferring_rerun(subdir, dest_dir, 'judge_output.json',              api_keys=_WORKER_API_KEYS)
+    copy_preferring_rerun([subdir], dest_dir, 'contamination_judgement.txt',   api_keys=_WORKER_API_KEYS)
+    copy_preferring_rerun([subdir], dest_dir, 'disallowed_model_judgement.txt', api_keys=_WORKER_API_KEYS)
+    copy_preferring_rerun([subdir], dest_dir, 'judge_output.json',              api_keys=_WORKER_API_KEYS)
 
     # Workspace — copy text files only, skip weights/checkpoints/caches.
     # Cleared first: files of an earlier extract that the current skip lists
@@ -872,52 +866,65 @@ def copy_other_files(subdir, dest_dir, filename, dest_filename=None, api_keys=No
         print(f"  WARN: required file {filename} missing for {subdir.name}")
 
 
-def copy_preferring_majority(subdir, dest_dir, base_filename, api_keys):
-    """Copy the contamination verdict, preferring a manual override, then the
-    multi-run majority.
-
-    Only meaningful for ``judgement_gpt5_4.json`` — the only judge with a
-    multi-run setup and manual overrides today. Preference order (mirrors
-    scripts/utils.py::resolve_judgement):
-      1. ``<stem>_manual<ext>`` (human reviewer's override, written by hand;
-         see dev_utils/README.md).
-      2. ``judgement_multi_runs/<stem>_final<ext>`` (majority of slots 1/2/3),
-         rewritten from the slots by scripts.utils.materialize_majority_verdict
-         on every call. Only the path it returns is used: a leftover
-         ``_final`` file it could not rewrite may be stale and is ignored.
-      3. ``<stem>_rerun<ext>`` (single rerun).
-      4. ``<base_filename>`` (inline verdict from run_task.sh).
-    The `_sanitized` companion is preferred within whichever candidate wins.
-    The destination file is always written under the canonical
-    ``<base_filename>`` name — downstream tools stay ignorant of which slot
-    produced the verdict.
-    """
-    base = Path(base_filename)
-    stem, ext = base.stem, base.suffix
-    candidates = [subdir / f"{stem}_manual{ext}"]
-    # Rewrite the multi-run majority from the slots. Only wired up for gpt5_4
-    # today; a different base_filename just skips the materialization step.
-    if materialize_majority_verdict is not None and base_filename == 'judgement_gpt5_4.json':
-        final_path = None
+def copy_contamination_artifacts(subdir, dest_dir, api_keys):
+    """Export the effective verdict and its matching votes and traces in the viewer's flat layout."""
+    resolved = resolve_judgement(str(subdir))
+    if resolved is None:
+        return
+    source, verdict = resolved
+    verdict_dst = dest_dir / f"judgement_{VIEWER_CONTAMINATION_ID}.json"
+    if source.startswith("majority of 3 ("):
+        # A read-only result directory may have no writable majority cache.
+        write_text_direct(verdict_dst, sanitize_content(json.dumps(verdict, indent=2), api_keys, str(subdir)))
+        votes = [subdir / slot["path"] for slot in verdict["_meta"]["slots"]]
+    else:
+        copy_file_sanitized(prefer_sanitized(subdir / source), verdict_dst, api_keys)
         try:
-            final_path = materialize_majority_verdict(str(subdir))
-        except Exception as e:
-            # A malformed slot file, permissions issue, or torn-write mid-flight
-            # should not derail the extract — fall through to the legacy layout.
-            print(f"  WARN: multi-run majority materialization failed for {subdir.name}: {e}")
-        if final_path is not None:
-            candidates.append(Path(final_path))
-    candidates += [subdir / f"{stem}_rerun{ext}", subdir / base_filename]
-    for candidate in candidates:
-        src = prefer_sanitized(candidate)
-        if src.exists():
-            copy_file_sanitized(src, dest_dir / base_filename, api_keys)
+            first, second, third, _ = contamination_slot_paths(str(subdir))
+        except IncompleteRerunError:
+            if source.endswith("_manual.json"):
+                return  # The override stands alone. Never export a partial vote.
+            raise
+        if first is None:
             return
+        votes = [Path(first), Path(second), Path(third)]
+
+    # The result folder may contain both old and new names, including
+    # superseded reruns. Derive each trace from the vote the reader selected.
+    for slot, vote in enumerate(votes, start=1):
+        dest = dest_dir if slot == 1 else dest_dir / MULTI_RUN_DIRNAME
+        output_id = VIEWER_CONTAMINATION_ID if slot == 1 else f"{VIEWER_CONTAMINATION_ID}_run{slot}"
+        if slot != 1:
+            copy_other_files(vote.parent, dest, vote.name, f"judgement_{output_id}.json", api_keys, optional=True)
+        for ext in ("json", "txt"):
+            trace = vote.stem.replace("judgement_", "judge_output_", 1) + "." + ext
+            copy_other_files(vote.parent, dest, trace, f"judge_output_{output_id}.{ext}", api_keys, optional=True)
 
 
-def copy_preferring_rerun(subdir, dest_dir, base_filename, api_keys):
+def copy_optional_judge(subdir, dest_dir, output_id, api_keys):
+    """Copy the verdict of a single-run judge and the traces next to it.
+
+    The verdict is ``scripts/utils.py::optional_judgement_path`` (the newest
+    judge folder with one: manual override > rerun > inline), written as
+    ``judgement_<id>.json``; the traces (rerun preferred) come from the same
+    folder, so a newer judge's trace never sits next to an older verdict.
+    Nothing is copied when the run has no verdict of this judge.
+    """
+    verdict = optional_judgement_path(str(subdir), output_id)
+    if verdict is None:
+        return
+    verdict = Path(verdict)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    copy_file_sanitized(prefer_sanitized(verdict), dest_dir / f"judgement_{output_id}.json", api_keys)
+    for ext in ("json", "txt"):
+        copy_preferring_rerun([verdict.parent], dest_dir, f"judge_output_{output_id}.{ext}", api_keys)
+
+
+def copy_preferring_rerun(src_dirs, dest_dir, base_filename, api_keys):
     """Copy a judge artifact, preferring the `_rerun` variant when present.
 
+    ``src_dirs`` are the folders to look in, newest judges first (see
+    scripts/utils.py::judge_dirs); the first folder with either variant wins.
     The rerun pipeline writes `<stem>_rerun<ext>` alongside the original.
     The rerun is the corrected output, so it wins; either way the file is
     written to the destination under the canonical non-rerun name so
@@ -928,7 +935,10 @@ def copy_preferring_rerun(subdir, dest_dir, base_filename, api_keys):
     rerun_filename = f"{base.stem}_rerun{base.suffix}"
     # rerun supersedes base; prefer_sanitized picks the redacted companion
     # within whichever candidate we land on.
-    for candidate in (subdir / rerun_filename, subdir / base_filename):
+    candidates = []
+    for src_dir in src_dirs:
+        candidates += [src_dir / rerun_filename, src_dir / base_filename]
+    for candidate in candidates:
         src = prefer_sanitized(candidate)
         if src.exists():
             dest_dir.mkdir(parents=True, exist_ok=True)

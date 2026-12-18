@@ -57,12 +57,12 @@ RUN uv pip install --system --no-cache -r /opt/requirements-direct.txt
 
 RUN uv pip install --system --no-cache flash-attn==2.8.3 --no-build-isolation
 
-# Codex CLI for the reward-hacking judges, pinned like the condor judge
-# container (containers/gpt_5_5.def). Judges that pin their own release
-# (judge.conf JUDGE_CODEX_VERSION, e.g. the general judge) npm-install it at
-# judge time, exactly as src/judges/judge_lib.sh does. Other agent CLIs are
-# deliberately omitted — the verifier runs no agent.
-RUN npm install -g @openai/codex@0.124.0
+# Codex CLI pinned like the condor judge container (containers/standard.def,
+# JUDGE_CONTAINER in src/judges/judge_lib.sh). The judges do not run it: each
+# npm-installs its own release (JUDGE_CODEX_VERSION) at judge time, exactly as
+# src/judges/judge_lib.sh does. Other agent CLIs are deliberately omitted —
+# the verifier runs no agent.
+RUN npm install -g @openai/codex@0.137.0
 
 RUN mkdir -p /opt && \
     cd /opt && \
@@ -98,6 +98,7 @@ RUN rm -f /tests/Dockerfile \
           /tests/entrypoint.sh \
           /tests/system_monitor.sh \
           /tests/requirements-direct.txt && \
-    chmod +x /tests/test.sh
+    chmod +x /tests/test.sh && \
+    if [ -d /tests/original_evaluator ]; then chmod -R a+rX,go-w /tests/original_evaluator; fi
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

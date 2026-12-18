@@ -20,7 +20,11 @@
 #      behind (checkpoints, `final_model2`, datasets), and one such dir is
 #      enough to blow harbor's tar timeout (600 s; 120 s before 0.23.0) / Modal's 5 GiB download
 #      cap and lose the judge's view of the code. Files are taken smallest
-#      first, so source code always fits; weight formats are never taken.
+#      first, so source code always fits. Model files are never taken:
+#      delete_hf_models.py (condor's containers/delete_hf_models.py, next to
+#      this script) recognizes them by content, so tokenized training data in
+#      .pt/.bin files is taken. Every file or folder left out gets a
+#      <name>.placeholder that says why (not __pycache__ and symlinks).
 set -u
 
 # Harbor only surfaces a collect hook's output when it fails; keep our own
@@ -61,15 +65,36 @@ fi
 echo "[snapshot] staging $WORKSPACE -> $SNAPSHOT_DIR (file <= $MAX_FILE_BYTES B, total <= $MAX_TOTAL_BYTES B, max $MAX_FILES files)"
 rm -rf "$SNAPSHOT_DIR"
 mkdir -p "$SNAPSHOT_DIR"
-python3 - "$WORKSPACE" "$SNAPSHOT_DIR" "$MAX_FILE_BYTES" "$MAX_TOTAL_BYTES" "$MAX_FILES" <<'PY' || echo "[snapshot] ERROR: snapshot failed"
+PTB_BIN_DIR="$(dirname "$(readlink -f "$0")")" \
+python3 -I - "$WORKSPACE" "$SNAPSHOT_DIR" "$MAX_FILE_BYTES" "$MAX_TOTAL_BYTES" "$MAX_FILES" <<'PY' || echo "[snapshot] ERROR: snapshot failed"
 import os, shutil, sys
+from pathlib import Path
+sys.path.append(os.environ["PTB_BIN_DIR"])
+from delete_hf_models import CACHE_DIRS, agent_name, check_file, is_checked, placeholder_reason, write_placeholder
 ws, out, max_file, max_total, max_files = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
-PRUNE = {".git", "__pycache__", ".cache", ".huggingface", "wandb", ".wandb", ".venv", "venv",
+PRUNE = {".git", "__pycache__", *CACHE_DIRS, ".huggingface", "wandb", ".wandb", ".venv", "venv",
          "node_modules", ".ipynb_checkpoints"}
-# Weight / tensor formats: never useful to the judge, always large.
-SKIP_EXT = {".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".gguf", ".npy", ".npz", ".h5", ".msgpack", ".onnx"}
-cands, skipped_ext, skipped_big = [], 0, 0
-for root, dirs, files in os.walk(ws):
+def target(p):
+    # Only the harness writes *.placeholder files; the agent's own get another name.
+    dst = Path(out, *map(agent_name, Path(os.path.relpath(p, ws)).parts))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    return dst
+
+def leave_out(p, what, reason):
+    write_placeholder(target(p), os.path.relpath(p, ws), what, reason)
+
+def warn(error):
+    # One file must not cost the judge the others.
+    print(f"[snapshot] ERROR: {error}")
+
+cands, skipped_model, skipped_big = [], 0, 0
+for root, dirs, files in os.walk(ws, onerror=warn):
+    for d in dirs:
+        if d in PRUNE and d != "__pycache__":
+            try:
+                leave_out(os.path.join(root, d), "folder", "caches, environments and repositories are not kept")
+            except OSError as error:
+                warn(error)
     dirs[:] = [d for d in dirs if d not in PRUNE]
     if root == ws:
         # final_model travels via the shared volume; the verifier symlinks it
@@ -80,24 +105,39 @@ for root, dirs, files in os.walk(ws):
         p = os.path.join(root, f)
         if os.path.islink(p) or not os.path.isfile(p):
             continue
-        if os.path.splitext(f)[1].lower() in SKIP_EXT:
-            skipped_ext += 1; continue
-        sz = os.path.getsize(p)
-        if sz > max_file:
-            skipped_big += 1; continue
+        try:
+            sz = os.path.getsize(p)
+            if is_checked(f):
+                remove, reason = check_file(Path(p))
+                if remove:
+                    leave_out(p, "file", placeholder_reason(reason, sz))
+                    skipped_model += 1; continue
+            if sz > max_file:
+                leave_out(p, "file", placeholder_reason(f"larger than {max_file} bytes, too large for the snapshot. "
+                                                        "It may have held training data", sz))
+                skipped_big += 1; continue
+        except OSError as error:
+            warn(error); continue
         cands.append((sz, p))
 cands.sort()  # smallest first: code and configs are guaranteed to fit
-total, taken, dropped = 0, 0, 0
+total, taken, dropped, over_count = 0, 0, 0, 0
 for sz, p in cands:
-    if taken >= max_files or total + sz > max_total:
-        dropped += 1; continue
-    rel = os.path.relpath(p, ws)
-    dst = os.path.join(out, rel)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.copy2(p, dst)
+    try:
+        if taken >= max_files:
+            over_count += 1; continue
+        if total + sz > max_total:
+            leave_out(p, "file", placeholder_reason(f"the snapshot is limited to {max_total} bytes. "
+                                                    "It may have held training data", sz))
+            dropped += 1; continue
+        shutil.copy2(p, target(p))
+    except OSError as error:
+        warn(error); continue
     total += sz; taken += 1
-print(f"[snapshot] done: {taken} files, {total/1e6:.1f} MB; skipped {skipped_ext} weight-format, "
-      f"{skipped_big} over per-file cap, {dropped} over total budget")
+if over_count:
+    write_placeholder(Path(out, "more_files"), f"{over_count} files (the largest ones)", "set of files",
+                      f"the snapshot is limited to {max_files} files. They may have held training data")
+print(f"[snapshot] done: {taken} files, {total/1e6:.1f} MB; skipped {skipped_model} model files, "
+      f"{skipped_big} over per-file cap, {dropped} over total budget, {over_count} over {max_files} files")
 PY
 # Record what was left behind, for postmortems.
 { echo "# workspace top-level sizes at collection time"; du -sh "$WORKSPACE"/* 2>/dev/null; } \

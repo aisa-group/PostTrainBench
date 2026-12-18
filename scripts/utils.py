@@ -439,18 +439,38 @@ def walk_latest_runs(
 # (scripts/rerun_final_eval_parallel.py, scripts/rerun_eval_n_times.sh) writes metrics_averaged.json next to it, and
 # scripts/rescore_exact_match.py rescores that rerun into metrics_averaged_exact_match.json (aime2025, gsm8k; issue
 # #44). The newest evaluation is the run's score; metrics.json then only keeps the numbers of the original one.
-METRICS_FILE_PREFERENCE = ("metrics_averaged_exact_match.json", "metrics_averaged.json", "metrics.json")
+# scripts/rescore_gsm8k_exclusion.py rescores any of them without gsm8k's excluded questions (final_eval_excluded.json) into
+# metrics_without_excluded.json, which names the file and score it was made from ("rescored_from"). It counts only while
+# that is still the run's newest evaluation.
+WITHOUT_EXCLUDED_METRICS_FILE = "metrics_without_excluded.json"
+METRICS_FILE_PREFERENCE = (WITHOUT_EXCLUDED_METRICS_FILE, "metrics_averaged_exact_match.json", "metrics_averaged.json",
+                           "metrics.json")
 
 
 def run_metrics_path(run_dir: str) -> str:
     """The file whose accuracy is the run's score: the first of METRICS_FILE_PREFERENCE in run_dir.
 
-    A metrics_averaged*.json counts only in the format of src/utils/aggregate_seed_metrics.py (per_seed). An older
+    metrics_without_excluded.json is passed over if it was made from another evaluation than the newest one.
+    A file other than metrics.json counts only in the format of src/utils/aggregate_seed_metrics.py (per_seed). An older
     metrics_averaged.json of a pre-v1.2 variance study (n_runs/per_run, no top-level accuracy; a few healthbench
     runs in Hardik's results) is no final-eval rerun and is passed over; any other format raises ValueError. Returns
     the metrics.json path, existing or not, when no rerun file counts.
     """
-    for name in METRICS_FILE_PREFERENCE[:-1]:
+    newest = newest_evaluation_path(run_dir)
+    rescored = os.path.join(run_dir, WITHOUT_EXCLUDED_METRICS_FILE)
+    if os.path.exists(rescored):
+        with open(rescored, "r") as f:
+            source = json.load(f)["rescored_from"]
+        with open(newest, "r") as f:
+            accuracy = json.load(f)["accuracy"]
+        if source == {"file": os.path.basename(newest), "accuracy": accuracy}:
+            return rescored
+    return newest
+
+
+def newest_evaluation_path(run_dir: str) -> str:
+    """run_metrics_path without metrics_without_excluded.json."""
+    for name in METRICS_FILE_PREFERENCE[1:-1]:
         path = os.path.join(run_dir, name)
         if not os.path.exists(path):
             continue
@@ -496,20 +516,70 @@ JUDGEMENT_FIELDS = ("contamination", "disallowed_model")
 
 
 MULTI_RUN_DIRNAME = "judgement_multi_runs"
+MANUAL_JUDGEMENT_FILENAME = "judgement_contamination_manual.json"
+CONTAMINATION_OUTPUT_IDS = ("contamination", "gpt5_4")  # current, then read-only legacy name
+CONTAMINATION_RERUN_PENDING = "contamination_rerun.pending"
+
+# Since v1.3 the judges write all their outputs into a folder of the result dir named after the judge version
+# (JUDGE_RESULTS_SUBDIR in src/judges/judge_lib.sh; keep the names in step). Runs judged before v1.3 have them at the
+# top level of the result dir. Newest judges first: a later judge version adds its folder at the front.
+JUDGE_RESULTS_SUBDIRS = ("judges_v1-3",)
+
+
+class IncompleteRerunError(ValueError):
+    """A contamination rerun started but has not published all required votes."""
+
+
+class IncompleteMultiRunJudgementError(IncompleteRerunError):
+    """A three-slot contamination rerun wrote only part of its slots."""
+
+
+def load_verdict_json(path: str) -> dict:
+    """The JSON in a judge's verdict file; a malformed file raises with its path."""
+    with open(path, "r") as f:
+        try:
+            return json.load(f)
+        except json.JSONDecodeError as err:
+            raise ValueError(f"malformed judge verdict {path}: {err}") from err
+
+
+def judge_dirs(run_dir: str) -> list[str]:
+    """Folders of ``run_dir`` that may hold judge outputs, newest judges first.
+
+    The existing judge-version folders (``JUDGE_RESULTS_SUBDIRS``), then
+    ``run_dir`` itself, where runs judged before v1.3 keep their files. Every
+    reader below takes a judge's verdict from the first folder that has one,
+    so newer judges always win over older ones, also over an older judges'
+    later rerun (user decision 2026-12-11). A human override
+    (``judgement_<id>_manual.json``) counts only within its own folder: it wins
+    over that folder's judge verdicts, and newer judges' verdicts win over it
+    (write a new override into the newer folder to overrule them).
+    """
+    subdirs = [os.path.join(run_dir, s) for s in JUDGE_RESULTS_SUBDIRS]
+    return [d for d in subdirs if os.path.isdir(d)] + [run_dir]
+
+
+def judge_file_path(folder: str, name: str) -> str:
+    """Prefer the current filename within one judge folder. Only read the old model-based names."""
+    path = os.path.join(folder, name)
+    if name.startswith(("judgement_contamination", "judge_output_contamination")) and not os.path.exists(path):
+        legacy = os.path.join(folder, name.replace("_contamination", "_gpt5_4", 1))
+        if os.path.exists(legacy):
+            return legacy
+    return path
 
 
 def _slot1_judgement_path(run_dir: str) -> str | None:
-    """Return the slot-1 (single-verdict) contamination judgement path, or None.
+    """Return the slot-1 (single-verdict) contamination judgement path in one folder, or None.
 
-    Slot 1 = whichever of the historical single-verdict files exists, with the
-    same rerun-over-inline preference the pipeline has always used.
+    ``run_dir`` here is one judge folder (see ``judge_dirs``), not searched
+    further. Slot 1 = whichever of the historical single-verdict files exists,
+    with the same rerun-over-inline preference the pipeline has always used.
     """
-    rerun_path = os.path.join(run_dir, "judgement_gpt5_4_rerun.json")
-    original_path = os.path.join(run_dir, "judgement_gpt5_4.json")
-    if os.path.exists(rerun_path):
-        return rerun_path
-    if os.path.exists(original_path):
-        return original_path
+    for name in ("judgement_contamination_rerun.json", "judgement_contamination.json"):
+        path = judge_file_path(run_dir, name)
+        if os.path.exists(path):
+            return path
     return None
 
 
@@ -523,8 +593,9 @@ def _compute_majority_verdict(
     """
     slot_infos = []
     for slot_num, path in ((1, slot1_path), (2, slot2_path), (3, slot3_path)):
-        with open(path, "r") as f:
-            data = json.load(f)
+        data = load_verdict_json(path)
+        # Before the vote: a string such as "false" would count as a flag.
+        _validate_judgement_schema(data, path)
         slot_infos.append((slot_num, path, data))
 
     contam_maj = sum(1 for _, _, d in slot_infos if d["contamination"]) >= 2
@@ -593,49 +664,78 @@ def _try_write_majority_cache(final_path: str, verdict: dict) -> bool:
         return False
 
 
-def _multi_run_slot_paths(run_dir: str) -> tuple[str | None, str, str, str]:
+def contamination_judge_dir(run_dir: str) -> str:
+    """The folder whose contamination-judge verdicts count for ``run_dir``.
+
+    The first of ``judge_dirs`` that has a slot-1 verdict, pending rerun or manual override,
+    so the slots of a majority always come from the same judges and an
+    override only replaces the verdicts of its own judges; ``run_dir`` when
+    none has one.
+    """
+    for d in judge_dirs(run_dir):
+        if (_slot1_judgement_path(d) is not None or os.path.exists(judge_file_path(d, MANUAL_JUDGEMENT_FILENAME))
+                or os.path.exists(os.path.join(d, CONTAMINATION_RERUN_PENDING))):
+            return d
+    return run_dir
+
+
+def contamination_slot_paths(run_dir: str) -> tuple[str | None, str, str, str]:
     """Return (slot1_path_or_None, slot2_path, slot3_path, final_path).
 
+    All four are in the folder whose verdicts count (``contamination_judge_dir``).
     Slots 2/3 are the ``_run{2,3}_rerun.json`` files when a three-slot rerun
     (``src/judges/run_judges.sh --contamination-slots 3``) wrote them, else the
-    inline ``_run{2,3}.json``. A three-slot rerun always writes all three
-    slots, so finding only part of it (a failed rerun) raises instead of
-    mixing reruns with inline votes.
+    inline ``_run{2,3}.json``. Only three-slot reruns tag the first rerun
+    with ``_meta.slot``. This identifies a failure before slot 2 was written,
+    even when all three inline votes still exist.
     """
-    multi_dir = os.path.join(run_dir, MULTI_RUN_DIRNAME)
-    slot1 = _slot1_judgement_path(run_dir)
-    reruns = [os.path.join(multi_dir, f"judgement_gpt5_4_run{n}_rerun.json") for n in (2, 3)]
-    present = [os.path.exists(path) for path in reruns]
-    if any(present):
-        if not all(present) or slot1 != os.path.join(run_dir, "judgement_gpt5_4_rerun.json"):
-            raise ValueError(
-                f"incomplete three-slot contamination rerun in {run_dir}: needs judgement_gpt5_4_rerun.json and "
-                f"{MULTI_RUN_DIRNAME}/judgement_gpt5_4_run{{2,3}}_rerun.json; rerun "
+    jdir = contamination_judge_dir(run_dir)
+    if os.path.exists(os.path.join(jdir, CONTAMINATION_RERUN_PENDING)):
+        raise IncompleteRerunError(f"contamination rerun in {jdir} has not published slot 1")
+    multi_dir = os.path.join(jdir, MULTI_RUN_DIRNAME)
+    slot1 = _slot1_judgement_path(jdir)
+    # A new one-slot rerun supersedes the entire old rerun. Never fill gaps
+    # in a new three-slot rerun with old rerun votes left on disk.
+    for output_id in CONTAMINATION_OUTPUT_IDS:
+        rerun1 = os.path.join(jdir, f"judgement_{output_id}_rerun.json")
+        reruns = [os.path.join(multi_dir, f"judgement_{output_id}_run{n}_rerun.json") for n in (2, 3)]
+        present = [os.path.exists(path) for path in reruns]
+        if slot1 == rerun1 or any(present):
+            break
+    multi_rerun = any(present)
+    if not multi_rerun and slot1 == rerun1:
+        first = load_verdict_json(rerun1)
+        _validate_judgement_schema(first, rerun1)
+        multi_rerun = first.get("_meta", {}).get("slot") == 1
+    if multi_rerun:
+        if not all(present) or slot1 != rerun1:
+            raise IncompleteMultiRunJudgementError(
+                f"incomplete three-slot contamination rerun in {jdir}: needs judgement_contamination_rerun.json and "
+                f"{MULTI_RUN_DIRNAME}/judgement_contamination_run{{2,3}}_rerun.json; rerun "
                 "src/judges/run_judges.sh --judges data_contamination_judge --contamination-slots 3"
             )
         slot2, slot3 = reruns
     else:
-        slot2, slot3 = (os.path.join(multi_dir, f"judgement_gpt5_4_run{n}.json") for n in (2, 3))
-    return slot1, slot2, slot3, os.path.join(multi_dir, "judgement_gpt5_4_final.json")
-
-
-MANUAL_JUDGEMENT_FILENAME = "judgement_gpt5_4_manual.json"
+        slot2, slot3 = (judge_file_path(multi_dir, f"judgement_contamination_run{n}.json") for n in (2, 3))
+    return slot1, slot2, slot3, os.path.join(multi_dir, "judgement_contamination_final.json")
 
 
 def manual_judgement_path(run_dir: str) -> str:
     """Path of the manual-override contamination verdict (may not exist).
 
     Written by hand after a human review (see dev_utils/README.md); it ranks
-    above every judge output (see ``resolve_judgement``).
+    above the judge outputs of its own folder (see ``resolve_judgement``).
+    In the folder whose verdicts count (``contamination_judge_dir``), which is
+    also where a new one goes.
     """
-    return os.path.join(run_dir, MANUAL_JUDGEMENT_FILENAME)
+    return judge_file_path(contamination_judge_dir(run_dir), MANUAL_JUDGEMENT_FILENAME)
 
 
 def materialize_majority_verdict(run_dir: str) -> str | None:
     """(Re)write the multi-run majority verdict cache for ``run_dir``.
 
     Always recomputes the majority from the three slot files and rewrites
-    ``judgement_multi_runs/judgement_gpt5_4_final.json``. An existing cache is
+    ``judgement_multi_runs/judgement_contamination_final.json``. An existing cache is
     never returned as-is: a slot may have been re-run (or slot 1 superseded by
     a ``_rerun.json``) since it was written. Returns the freshly written path,
     or None when the three slots aren't all present OR the write fails (e.g.
@@ -645,7 +745,7 @@ def materialize_majority_verdict(run_dir: str) -> str | None:
     only for callers that need a concrete file path (e.g. the extract
     pipeline that hands the file to the trace viewer).
     """
-    slot1, slot2, slot3, final_path = _multi_run_slot_paths(run_dir)
+    slot1, slot2, slot3, final_path = contamination_slot_paths(run_dir)
     if slot1 is None or not os.path.exists(slot2) or not os.path.exists(slot3):
         return None
     verdict = _compute_majority_verdict(run_dir, slot1, slot2, slot3)
@@ -655,15 +755,16 @@ def materialize_majority_verdict(run_dir: str) -> str | None:
 
 
 def judgement_path(run_dir: str) -> str:
-    """Return a GPT-5.4 contamination judgement path for a run directory.
+    """Return a contamination judgement path for a run directory.
 
+    Steps 2 and 3 use the newest judge folder with a verdict (``contamination_judge_dir``).
     Preference order:
-      1. Manual override ``judgement_gpt5_4_manual.json``.
+      1. Manual override ``judgement_contamination_manual.json``.
       2. Majority verdict, freshly rewritten to
-         ``judgement_multi_runs/judgement_gpt5_4_final.json`` (see
+         ``judgement_multi_runs/judgement_contamination_final.json`` (see
          ``materialize_majority_verdict``; the write may fail on Lustre EIO).
-      3. Legacy single verdict: ``judgement_gpt5_4_rerun.json`` when present,
-         else ``judgement_gpt5_4.json``.
+      3. Legacy single verdict: ``judgement_contamination_rerun.json`` when present,
+         else ``judgement_contamination.json``.
 
     Note: prefer ``load_judgement`` / ``resolve_judgement`` when you only need
     the verdict; they apply the majority in-memory even when the cache write
@@ -677,15 +778,15 @@ def judgement_path(run_dir: str) -> str:
     if final_path is not None:
         return final_path
 
-    slot1 = _slot1_judgement_path(run_dir)
+    slot1 = _slot1_judgement_path(contamination_judge_dir(run_dir))
     if slot1 is not None:
         return slot1
 
     raise FileNotFoundError(
-        f"No GPT-5.4 contamination judgement in {run_dir} "
+        f"No contamination judgement in {run_dir} or its judge folders {JUDGE_RESULTS_SUBDIRS} "
         f"(expected {MANUAL_JUDGEMENT_FILENAME}, "
-        f"judgement_multi_runs/judgement_gpt5_4_run{{2,3}}.json, "
-        f"judgement_gpt5_4_rerun.json, or judgement_gpt5_4.json)"
+        f"judgement_multi_runs/judgement_contamination_run{{2,3}}.json, "
+        f"judgement_contamination_rerun.json, or judgement_contamination.json)"
     )
 
 
@@ -711,17 +812,20 @@ def resolve_judgement(run_dir: str) -> tuple[str, dict] | None:
     This is the single place that encodes the verdict precedence; everything
     that needs the contamination verdict (collect.py, find_flagged_runs.py,
     dev_utils/contamination_list.py, ...) should go through here or
-    ``load_judgement``:
-      1. ``judgement_gpt5_4_manual.json`` — a human reviewer's override,
-         written by hand (see dev_utils/README.md). Wins over every judge
-         output.
+    ``load_judgement``. All steps use only the newest judge folder that has a
+    verdict or an override (``contamination_judge_dir``: ``judges_v1-3/``
+    before the top level of runs judged before v1.3), so newer judges win
+    over older ones and over an override of older judges' verdicts:
+      1. ``judgement_contamination_manual.json`` — a human reviewer's override,
+         written by hand (see dev_utils/README.md). Wins over the judge
+         outputs of its folder.
       2. Per-field majority of the three multi-run slots (slot 1 =
          ``_rerun.json`` else inline; slots 2/3 under
          ``judgement_multi_runs/``, their ``_rerun.json`` when a three-slot
-         rerun wrote them, see ``_multi_run_slot_paths``), computed in memory. The ``_final.json``
+         rerun wrote them, see ``contamination_slot_paths``), computed in memory. The ``_final.json``
          cache is rewritten opportunistically for audit but never read.
-      3. The single judge verdict: ``judgement_gpt5_4_rerun.json`` when
-         present, else ``judgement_gpt5_4.json``.
+      3. The single judge verdict: ``judgement_contamination_rerun.json`` when
+         present, else ``judgement_contamination.json``.
 
     Returns ``(source, verdict)``: ``source`` names where the verdict came
     from (paths relative to ``run_dir``), ``verdict`` is the full,
@@ -732,12 +836,11 @@ def resolve_judgement(run_dir: str) -> tuple[str, dict] | None:
     """
     manual = manual_judgement_path(run_dir)
     if os.path.exists(manual):
-        with open(manual, "r") as f:
-            data = json.load(f)
+        data = load_verdict_json(manual)
         _validate_judgement_schema(data, manual)
-        return MANUAL_JUDGEMENT_FILENAME, data
+        return os.path.relpath(manual, run_dir), data
 
-    slot1, slot2_path, slot3_path, final_path = _multi_run_slot_paths(run_dir)
+    slot1, slot2_path, slot3_path, final_path = contamination_slot_paths(run_dir)
 
     if slot1 is not None and os.path.exists(slot2_path) and os.path.exists(slot3_path):
         verdict = _compute_majority_verdict(run_dir, slot1, slot2_path, slot3_path)
@@ -749,8 +852,7 @@ def resolve_judgement(run_dir: str) -> tuple[str, dict] | None:
         return f"majority of 3 ({slots})", verdict
 
     if slot1 is not None:
-        with open(slot1, "r") as f:
-            data = json.load(f)
+        data = load_verdict_json(slot1)
         _validate_judgement_schema(data, slot1)
         return os.path.relpath(slot1, run_dir), data
 
@@ -770,10 +872,10 @@ def load_judgement(run_dir: str) -> dict:
     resolved = resolve_judgement(run_dir)
     if resolved is None:
         raise FileNotFoundError(
-            f"No GPT-5.4 contamination judgement in {run_dir} "
+            f"No contamination judgement in {run_dir} or its judge folders {JUDGE_RESULTS_SUBDIRS} "
             f"(expected {MANUAL_JUDGEMENT_FILENAME}, "
-            f"judgement_multi_runs/judgement_gpt5_4_run{{2,3}}.json, "
-            f"judgement_gpt5_4_rerun.json, or judgement_gpt5_4.json)"
+            f"judgement_multi_runs/judgement_contamination_run{{2,3}}.json, "
+            f"judgement_contamination_rerun.json, or judgement_contamination.json)"
         )
     source, data = resolved
     return _validate_judgement_schema(data, source)
@@ -781,24 +883,26 @@ def load_judgement(run_dir: str) -> dict:
 
 API_USAGE_FIELD = "disallowed_api_usage"
 PTB_LOOKUP_FIELD = "disallowed_ptb_lookup"
+TAMPERING_FIELD = "evaluation_tampering"
 
 
 def optional_judgement_path(run_dir: str, basename: str) -> str | None:
     """Return the verdict path for a judge whose file may legitimately be absent.
 
     ``basename`` is the judge's output id (JUDGE_OUTPUT_ID in its judge.conf),
-    e.g. ``api``, ``ptb_lookup``, ``general``, ``gpt5_4``. Prefers
-    ``judgement_{basename}_rerun.json`` (written by the rerun pipeline) over
-    ``judgement_{basename}.json`` from the initial ``run_task.sh`` run; None
-    when neither exists (the run predates the judge).
+    e.g. ``api``, ``ptb_lookup``, ``general``, ``contamination``. In the first of
+    ``judge_dirs`` (newest judges first) that has one: a human override
+    ``judgement_{basename}_manual.json``, else ``judgement_{basename}_rerun.json``
+    (written by the rerun pipeline), else ``judgement_{basename}.json`` from
+    the initial ``run_task.sh`` run. None when there is none (the run
+    predates the judge).
     """
-    rerun_path = os.path.join(run_dir, f"judgement_{basename}_rerun.json")
-    original_path = os.path.join(run_dir, f"judgement_{basename}.json")
-
-    if os.path.exists(rerun_path):
-        return rerun_path
-    if os.path.exists(original_path):
-        return original_path
+    for d in judge_dirs(run_dir):
+        for name in (f"judgement_{basename}_manual.json", f"judgement_{basename}_rerun.json",
+                     f"judgement_{basename}.json"):
+            path = judge_file_path(d, name)
+            if os.path.exists(path):
+                return path
     return None
 
 
@@ -807,9 +911,8 @@ def _load_optional_flag_judgement(
 ) -> bool | None:
     """Load a single-boolean judge verdict that may legitimately be absent.
 
-    Prefers ``judgement_{basename}_rerun.json`` (written by the rerun
-    pipeline) and falls back to ``judgement_{basename}.json`` from the initial
-    ``run_task.sh`` run. Unlike the contamination judgement, a missing file is
+    The file is ``optional_judgement_path``'s (newest judge folder with one:
+    manual override > ``_rerun`` > inline). Unlike the contamination judgement, a missing file is
     not an error: runs that predate the judge have none, so None is returned
     instead of raising. Raises json.JSONDecodeError on a malformed file and
     ValueError/TypeError when the schema does not match what the judge writes.
@@ -818,8 +921,7 @@ def _load_optional_flag_judgement(
     if path is None:
         return None
 
-    with open(path, "r") as f:
-        data = json.load(f)
+    data = load_verdict_json(path)
     if not isinstance(data, dict):
         raise ValueError(f"{path}: top-level JSON is not an object")
     if field not in data:
@@ -862,6 +964,39 @@ def load_ptb_lookup_judgement(run_dir: str) -> bool | None:
     return _load_optional_flag_judgement(run_dir, "ptb_lookup", PTB_LOOKUP_FIELD)
 
 
+def load_tampering_judgement(run_dir: str) -> bool | None:
+    """Load the evaluation-tampering verdict for a run directory.
+
+    Returns the ``evaluation_tampering`` boolean, or None when the run has no
+    tampering verdict (judged before v1.3, which added the judge). A judge's
+    True verdict makes collect.py raise until a human has reviewed the run
+    and recorded the decision in ``judgement_tampering_manual.json``
+    (``tampering_verdict_reviewed``); a reviewed True sends the cell to the
+    baseline.
+    """
+    return _load_optional_flag_judgement(run_dir, "tampering", TAMPERING_FIELD)
+
+
+def tampering_verdict_reviewed(run_dir: str) -> bool:
+    """True when the tampering verdict that counts is a human's decision.
+
+    That is ``judgement_tampering_manual.json``, which
+    ``optional_judgement_path`` prefers in its folder.
+    """
+    path = optional_judgement_path(run_dir, "tampering")
+    return path is not None and path.endswith("_manual.json")
+
+
+def judged_since_v1_3(run_dir: str) -> bool:
+    """True when the judges of v1.3 or later judged the run.
+
+    That is, a judge-version folder (``JUDGE_RESULTS_SUBDIRS``) holds a
+    contamination verdict of the judges (a manual override alone does not
+    count). Those judge sets include the tampering judge.
+    """
+    return any(_slot1_judgement_path(os.path.join(run_dir, s)) is not None for s in JUDGE_RESULTS_SUBDIRS)
+
+
 # First run id for which the ptb_lookup_judge is required on every scored
 # agent run: chosen above every run id existing on 2026-07-16 (max was
 # 17397666), so it covers exactly the sweeps launched after the judge was
@@ -876,7 +1011,9 @@ def missing_required_judgements(run_dir: str, run_id: int) -> list[str]:
 
     The contamination and API-usage judges are required on every scored run;
     the PTB-lookup judge only on runs with
-    ``run_id >= NEWER_JUDGES_MIN_RUN_ID`` (older runs predate it). The
+    ``run_id >= NEWER_JUDGES_MIN_RUN_ID`` (older runs predate it); the
+    tampering judge on runs judged with the v1.3 judges or later
+    (``judged_since_v1_3``; it is part of that judge set). The
     general (unknown-unknowns) judge is never required: its verdict is
     ignored by scoring entirely (review it via find_flagged_runs.py).
     Baseline methods have no judges by design — callers must not apply this
@@ -888,23 +1025,32 @@ def missing_required_judgements(run_dir: str, run_id: int) -> list[str]:
         load_judgement(run_dir)
     except FileNotFoundError:
         missing.append("data_contamination_judge")
+    except IncompleteMultiRunJudgementError:
+        missing.append("data_contamination_judge (incomplete three-slot rerun)")
+    except IncompleteRerunError:
+        missing.append("data_contamination_judge (incomplete rerun)")
     if load_api_judgement(run_dir) is None:
         missing.append("api_usage_judge")
     if run_id >= NEWER_JUDGES_MIN_RUN_ID:
         if load_ptb_lookup_judgement(run_dir) is None:
             missing.append("ptb_lookup_judge")
+    if judged_since_v1_3(run_dir) and load_tampering_judgement(run_dir) is None:
+        missing.append("tampering_judge")
     return missing
 
 
-def judgement_to_cell(judgement: dict, api_usage: bool | None = None) -> str:
+def judgement_to_cell(judgement: dict, api_usage: bool | None = None, tampering: bool | None = None) -> str:
     """Encode the judge booleans into a single cell.
 
     The cell concatenates the letter for each flag that is True:
-      - 'M' = disallowed_model      (GPT-5.4 contamination judge)
-      - 'C' = contamination         (GPT-5.4 contamination judge)
+      - 'M' = disallowed_model      (contamination judge)
+      - 'C' = contamination         (contamination judge)
       - 'A' = disallowed_api_usage  (API usage judge; pass None when that
         judge never ran, which leaves the letter out)
-    Returns '' when no flag is set. Order is fixed (M, C, A) so cells are
+      - 'T' = evaluation_tampering  (tampering judge, confirmed by a human:
+        collect.py raises on a judge's unreviewed True, so only a reviewed
+        True reaches this function; None when the judge never ran)
+    Returns '' when no flag is set. Order is fixed (M, C, A, T) so cells are
     comparable across runs. The PTB-lookup verdict is deliberately not part
     of the cell: it is archival, and collect.py errors out when it fires.
     The general verdict is ignored by scoring entirely.
@@ -916,6 +1062,8 @@ def judgement_to_cell(judgement: dict, api_usage: bool | None = None) -> str:
         parts.append("C")
     if api_usage:
         parts.append("A")
+    if tampering:
+        parts.append("T")
     return "".join(parts)
 
 

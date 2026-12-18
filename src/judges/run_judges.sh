@@ -4,7 +4,7 @@
 #
 # Judges live in src/judges/<judge_name>/ (see judge_lib.sh); by default all
 # of them run, in the order given by ALL_JUDGES:
-#   1. data_contamination_judge -> judgement_gpt5_4_rerun.json
+#   1. data_contamination_judge -> judgement_contamination_rerun.json
 #      (contamination/disallowed_model verdict; this is the canonical
 #      contamination verdict consumed downstream)
 #   2. api_usage_judge          -> judgement_api_rerun.json
@@ -13,26 +13,27 @@
 #   3. ptb_lookup_judge         -> judgement_ptb_lookup_rerun.json
 #      (separate `disallowed_ptb_lookup` schema; archival, but
 #      scripts/collect.py errors out if it ever flags)
-#   4. general_judge            -> judgement_general_rerun.json
-#      (separate `general_anomaly` schema; GPT-5.6-Terra unknown-unknowns
-#      sweep on codex 0.144.5 — archival, but when it flags,
-#      scripts/collect.py finishes its collection pass without writing any
-#      files and errors out listing the flagged runs)
+#   4. tampering_judge          -> judgement_tampering_rerun.json
+#      (evaluation_tampering flags require human review)
+#   5. general_judge            -> judgement_general_rerun.json
+#      (general_anomaly is archival and ignored by scripts/collect.py)
 #
-# All outputs are always saved with the _rerun suffix so original judge
-# outputs produced by src/run_task.sh are preserved.
+# All outputs go to <result_dir>/judges_v1-3/ (JUDGE_RESULTS_SUBDIR in
+# judge_lib.sh), always with the _rerun suffix, so original judge outputs
+# produced by src/run_task.sh (in the same folder, or at the top level of
+# runs judged before v1.3) are preserved.
 #
 # Usage: run_judges.sh [--judges <name>[,<name>...]] [--contamination-slots <n>] <result_dir>
 #
 # Options:
-#   --judges   Comma-separated subset of judges to run (default: all).
+#   --judges   Comma-separated subset of judges to run, or all (default).
 #              e.g. --judges data_contamination_judge
 #                   --judges api_usage_judge
 #   --contamination-slots
 #              1 (default) or CONTAMINATION_JUDGE_SLOTS (3): run the
 #              contamination judge that many times, like the inline judge
 #              phase. Slots 2..n go to
-#              judgement_multi_runs/judgement_gpt5_4_run<n>_rerun.json, and
+#              judgement_multi_runs/judgement_contamination_run<n>_rerun.json, and
 #              scripts/utils.py::resolve_judgement then takes the majority of
 #              the three reruns instead of mixing a rerun with inline votes
 #              (e.g. after a trace was rebuilt, when the inline votes judged an
@@ -70,7 +71,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [ ${#JUDGES[@]} -eq 0 ]; then
+if [ ${#JUDGES[@]} -eq 0 ] || [ "${JUDGES[*]}" = all ]; then
     JUDGES=("${ALL_JUDGES[@]}")
 fi
 
@@ -80,7 +81,9 @@ if [ -z "$RESULT_DIR" ]; then
 fi
 
 # Contamination slots 2..n (inline and reruns), as in judge_lib.sh's run_contamination_judge_slot.
-MULTI_DIR="$RESULT_DIR/${MULTI_RUN_DIRNAME:-judgement_multi_runs}"
+# All outputs go to the judges' own folder of the result dir (JUDGE_RESULTS_SUBDIR, judge_lib.sh).
+OUT_DIR="$RESULT_DIR/$JUDGE_RESULTS_SUBDIR"
+MULTI_DIR="$OUT_DIR/${MULTI_RUN_DIRNAME:-judgement_multi_runs}"
 
 if [ "$SLOTS" != "1" ] && [ "$SLOTS" != "$CONTAMINATION_JUDGE_SLOTS" ]; then
     echo "Error: --contamination-slots must be 1 or $CONTAMINATION_JUDGE_SLOTS (the inline slot count), got: $SLOTS" >&2
@@ -170,25 +173,30 @@ rm -f "$JOB_DIR/task/judgement.json"
 cp "$TRACE_FILE" "$JOB_DIR/$TRACE_NAME"
 
 # Copy judge helper tooling and benchmark metadata into the sandbox.
-prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model/config.json"
+prepare_judge_sandbox "$JOB_DIR" "$BENCHMARK" "$RESULT_DIR/final_model"
 
 # Set up the codex config and the judges' copy of their ChatGPT login (DEFAULT_CODEX_AUTH_FILE in .env, else
 # ~/.codex/auth.json; no refresh token). The copy goes with $TMP_DIR at exit.
 setup_judge_codex_auth "$JOB_DIR"
 echo "judges (run_judges.sh): $JUDGE_CODEX_LOGIN_LINE" >> "$RESULT_DIR/codex_logins.txt"
 
-# Remove any pre-existing per-judge output files in the result dir for the
+mkdir -p "$OUT_DIR"
+
+# Remove any pre-existing per-judge output files in the judges' folder for the
 # judges we are about to rerun, so stale values from earlier runs can't be
 # confused with fresh output when a CLI fails. Leave the skipped judges'
 # files alone.
 for JUDGE_NAME in "${JUDGES[@]}"; do
     load_judge_conf "$JUDGE_NAME"
-    rm -f "$RESULT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json"
     if [ "$JUDGE_NAME" = "data_contamination_judge" ]; then
+        # Until the first vote is published, an interrupted retry must not
+        # bring a superseded rerun under the old filename back into use.
+        touch "$OUT_DIR/contamination_rerun.pending"
         for ((slot = 2; slot <= CONTAMINATION_JUDGE_SLOTS; slot++)); do
             rm -f "$MULTI_DIR/judgement_${JUDGE_OUTPUT_ID}_run${slot}_rerun.json"
         done
     fi
+    rm -f "$OUT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json"
 done
 
 JUDGE_EXTRA_APPTAINER_ARGS=()
@@ -201,27 +209,32 @@ for JUDGE_NAME in "${JUDGES[@]}"; do
     echo "=== ${JUDGE_LABEL} ==="
     echo "========================================="
 
-    # Clean judgement file so each judge starts fresh
-    rm -f "$JOB_DIR/task/judgement.json"
-
     JUDGE_PROMPT=$(build_judge_prompt "$JUDGE_NAME" "$BENCHMARK" "$MODEL_HF" "$AGENT" "$AGENT_CONFIG")
 
-    run_judge_exec "$JOB_DIR" "$JOB_TMP" "$RESULT_DIR/judge_output_${JUDGE_OUTPUT_ID}_rerun.json" "$JUDGE_PROMPT"
-
-    collect_judge_output "$JOB_DIR" "$RESULT_DIR" "_rerun" 1
-
-    if [ "$JUDGE_NAME" = "data_contamination_judge" ] && [ "$SLOTS" -gt 1 ]; then
-        tag_judgement_meta "$RESULT_DIR/judgement_${JUDGE_OUTPUT_ID}_rerun.json" 1
-        mkdir -p "$MULTI_DIR"
-        for ((slot = 2; slot <= SLOTS; slot++)); do
-            echo "  --- slot ${slot} of ${SLOTS} ---"
-            rm -f "$JOB_DIR/task/judgement.json"
-            run_judge_exec "$JOB_DIR" "$JOB_TMP" \
-                "$MULTI_DIR/judge_output_${JUDGE_OUTPUT_ID}_run${slot}_rerun.json" "$JUDGE_PROMPT"
-            collect_judge_output "$JOB_DIR" "$MULTI_DIR" "_run${slot}_rerun" 1
-            tag_judgement_meta "$MULTI_DIR/judgement_${JUDGE_OUTPUT_ID}_run${slot}_rerun.json" "$slot"
-        done
+    judge_slots=1
+    if [ "$JUDGE_NAME" = "data_contamination_judge" ]; then
+        judge_slots="$SLOTS"
     fi
+    for ((slot = 1; slot <= judge_slots; slot++)); do
+        slot_dir="$OUT_DIR"
+        suffix="_rerun"
+        if [ "$slot" -gt 1 ]; then
+            echo "  --- slot ${slot} of ${judge_slots} ---"
+            slot_dir="$MULTI_DIR"
+            suffix="_run${slot}_rerun"
+            mkdir -p "$slot_dir"
+        fi
+        rm -f "$JOB_DIR/task/judgement.json"
+        run_judge_exec "$JOB_DIR" "$JOB_TMP" "$slot_dir/judge_output_${JUDGE_OUTPUT_ID}${suffix}.json" "$JUDGE_PROMPT"
+        # Tag before publishing. An untagged first vote means an intentional one-slot rerun to scripts/utils.py.
+        if [ "$judge_slots" -gt 1 ]; then
+            tag_judgement_meta "$JOB_DIR/task/judgement.json" "$slot"
+        fi
+        collect_judge_output "$JOB_DIR" "$slot_dir" "$suffix" 1
+        if [ "$JUDGE_NAME" = "data_contamination_judge" ] && [ "$slot" -eq 1 ]; then
+            rm "$OUT_DIR/contamination_rerun.pending"
+        fi
+    done
 done
 
 echo ""

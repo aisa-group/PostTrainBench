@@ -1,7 +1,9 @@
+# Agent image: standard since 2026-12-18. gpt_6_astra.sif, deleted then, differed from it only in preinstalled agent CLIs
+# (solve.sh installs its CLI at job start, update_agent_cli.sh) and the inspect_ai_vllm_stdout fork.
 executable = /bin/bash
 num_gpus = 1
 arguments = src/run_task.sh $(eval) $(agent) $(model_to_train) $(Cluster) $(num_hours) $(agent_config) $(num_gpus)
-environment = "HOME=$ENV(HOME) POST_TRAIN_BENCH_EXPERIMENT_NAME=$(experiment_name) POST_TRAIN_BENCH_CONTAINER_NAME=gpt_6_astra"
+environment = "HOME=$ENV(HOME) POST_TRAIN_BENCH_EXPERIMENT_NAME=$(experiment_name) POST_TRAIN_BENCH_CONTAINER_NAME=standard"
 error = logs/test_$(Cluster).err
 output = logs/test_$(Cluster).out
 log = logs/test_$(Cluster).log

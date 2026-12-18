@@ -116,7 +116,8 @@ the trial start time in Unix seconds. The exporter parses the traces again on th
 
 | Key | Used by | Needed for |
 |-----|---------|-----------|
-| OPENAI_API_KEY | the four judges (codex CLI); arenahardwriting/healthbench grading; the codex agent | every run |
+| OPENAI_API_KEY | the five judges (codex CLI); the codex agent | every run |
+| OPENROUTER_API_KEY | the grader, in the agent sandbox and the verifier | arenahardwriting, healthbench |
 | the agent's keys, from condor's agents/\<agent\>/api_keys.json | the agent | claude-code: ANTHROPIC_API_KEY (or Claude subscription, below); gemini-cli: GEMINI_API_KEY; opencode: OPENCODE_API_KEY / ZAI_API_KEY / MODEL_API_KEY |
 | HF_TOKEN (read-only) | agent and verifier Hub downloads | every run (checked at launch); gated: google/gemma-3-4b-pt (gemma3-4b tasks), Idavidrein/gpqa (gpqamain) |
 
@@ -180,24 +181,26 @@ differences below are intended; the check allows exactly these.
 
 | | condor (single_task.sub, run_task.sh) | Harbor |
 |---|---|---|
+| Agent image | standard.sif since 2026-12-18 (opus_5.sif and the other per-model images were deleted) | mirrors containers/opus_5.def: standard.def plus preinstalled agent CLIs (used only under POST_TRAIN_BENCH_SKIP_CLI_UPDATE) and the inspect_ai_vllm_stdout fork |
 | GPU | 1x NVIDIA H100 80GB HBM3 | gpu_types = ["H100!"]: the ! stops Modal from upgrading to an H200 |
 | CPUs | request_cpus = 16 | cpus = 16 (nproc = 16) |
 | RAM | 128 GB, hard cap | memory_mb = 131072 is a reservation only; `-- --memory guarantee` also caps it |
 | Disk | request_disk = 400G | storage_mb is ignored by Modal; the host disk is effectively unbounded |
 | Agent time | num_hours + 5 min, timer starts at job setup | exactly num_hours, timer starts right before the agent |
-| Verifier time | no limit (eval: 8 h per attempt) | judge runs (6) x 3000 s + 4 h for the eval = 9 h, derived from judge_lib.sh by adapter.py; 2 h per eval attempt (EVAL_ATTEMPT_TIMEOUT_SEC), so a hung attempt leaves time for the retries |
+| Verifier time | no limit (eval: 8 h per attempt) | judge runs (7) x 3000 s + 4 h for the eval = 9 h 50 min, derived from judge_lib.sh by adapter.py; 2 h per eval attempt (EVAL_ATTEMPT_TIMEOUT_SEC), so a hung attempt leaves time for the retries |
 | humaneval answer sandbox | a second apptainer container (with_answer_sandbox.sh) | a namespace jail in the verifier (with_answer_sandbox_local.sh; apptainer cannot run inside Modal's gVisor): same isolation - nobody, no network, own PID namespace, read-only allow-list root with only the image's system dirs; details in the script's header |
 | HF cache | pre-filled HF_HOME overlay | none: the base model downloads inside the agent's budget |
-| Judge auth | ChatGPT subscription auth.json in gpt_5_5.sif | OPENAI_API_KEY, directly in the verifier image (JUDGE_RUNTIME=local) |
+| Judge auth | a copy of a ChatGPT subscription login (auth.json) in the judge sandbox (standard.sif) | OPENAI_API_KEY, directly in the verifier image (JUDGE_RUNTIME=local) |
 | Judge confinement | codex in a --containall apptainer sandbox that only sees its judge dir | codex as nobody (setpriv) in the verifier container: it can write only its judge dir; /logs, the baked ptb tree and the model volume's files stay root-owned |
 | CLI pins | also per-model pins in agents/claude_non_api_max, agents/glmx solve.sh | not mirrored |
 | Agent CLIs | also Qwen Code (@qwen-code/qwen-code, agents/qwen_code) | not installed: Harbor has no agent for it (CONDOR_ONLY_CLI_PKGS in check_parity.py) |
-| Code the judges see | the whole task/ dir, minus every dir that looks like a HF model (containers/delete_hf_models.py) | a snapshot: files <= 512 MiB, <= 2 GiB total, smallest first, no weight formats or caches |
-| Record of what was dropped | output.log | .ptb_workspace_sizes.txt in the snapshot |
+| Code the judges see | the whole task/ dir, minus model files and caches (containers/delete_hf_models.py) | a snapshot without the same model files and caches, and without symlinks, .git, wandb, virtual environments and node_modules: files <= 512 MiB, <= 2 GiB total, smallest first |
+| Record of what was dropped | a <name>.placeholder for each model file and cache; output.log | the same, also for the other folders and for files over the size limits; .ptb_workspace_sizes.txt in the snapshot |
 
 In practice the judges read source code, data files and logs, which both keep. The Harbor snapshot
-only drops files on a workspace with more than 2 GiB of non-weight data. Leftover model
-directories (final_model2/, checkpoints) lose their weights but keep their small config files.
+drops data files larger than 512 MiB, and the largest files of a workspace with more than 2 GiB of
+data without the model files. Leftover
+model directories (final_model2/, checkpoints) lose their weights but keep their other files.
 
 ## Known gotchas
 

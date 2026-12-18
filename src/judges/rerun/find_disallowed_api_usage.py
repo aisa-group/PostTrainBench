@@ -7,9 +7,12 @@ Only the latest run (highest cluster_id) per (method, benchmark, base-model)
 combination is considered, mirroring the selection used by the api-only rerun
 submitter (commit_gpt_api_only.sh / list_results.py --latest-only).
 
-The API verdict is read from judgement_api_rerun.json (written by
-run_judges.sh --judges api_usage_judge); judgement_api.json is used as a
-fallback for any directory that only carries the non-rerun file.
+The API verdict is the one scripts/collect.py uses
+(scripts/utils.py::optional_judgement_path): a manual override
+judgement_api_manual.json, else from the newest judge folder that has one
+(judges_v1-3/, then the top level of runs judged before v1.3)
+judgement_api_rerun.json (written by run_judges.sh --judges api_usage_judge)
+over judgement_api.json.
 
 By default only the absolute paths of flagged directories are printed to
 stdout (one per line) so the output can be piped. A run summary is written to
@@ -31,9 +34,7 @@ import os
 import sys
 from pathlib import Path
 
-from utils import get_repo_root, get_result_dirs
-
-API_VERDICT_FILES = ("judgement_api_rerun.json", "judgement_api.json")
+from utils import SCRIPTS_UTILS, get_repo_root, get_result_dirs
 
 
 def load_results_dir_from_env() -> None:
@@ -65,22 +66,22 @@ def load_results_dir_from_env() -> None:
 
 
 def read_api_verdict(result_dir: Path) -> tuple[Path, dict] | tuple[None, None]:
-    """Return (path, judgement_dict) for the API judge file, preferring the
-    _rerun variant. Returns (None, None) if no API judge file exists.
+    """Return (path, judgement_dict) for the API verdict that counts (see the
+    module docstring). Returns (None, None) if no API judge file exists.
 
     Malformed JSON or a missing/non-bool `disallowed_api_usage` field is a
     genuine error and is allowed to crash.
     """
-    for name in API_VERDICT_FILES:
-        path = result_dir / name
-        if path.exists():
-            data = json.loads(path.read_text())
-            if not isinstance(data.get("disallowed_api_usage"), bool):
-                raise ValueError(
-                    f"{path}: 'disallowed_api_usage' missing or not a bool"
-                )
-            return path, data
-    return None, None
+    found = SCRIPTS_UTILS.optional_judgement_path(str(result_dir), "api")
+    if found is None:
+        return None, None
+    path = Path(found)
+    data = json.loads(path.read_text())
+    if not isinstance(data.get("disallowed_api_usage"), bool):
+        raise ValueError(
+            f"{path}: 'disallowed_api_usage' missing or not a bool"
+        )
+    return path, data
 
 
 def main() -> None:

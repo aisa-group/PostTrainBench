@@ -266,7 +266,7 @@ def check_judges() -> None:
         conf = (JUDGES / judge / "judge.conf").read_text()
         jid = re.search(r'^JUDGE_OUTPUT_ID="([^"]+)"', conf, re.M).group(1)
         pfile = re.search(r'^JUDGE_PROMPT_FILE="([^"]+)"', conf, re.M).group(1)
-        prompts[jid] = set(re.findall(r'"(contamination|disallowed_\w+|general_anomaly)"',
+        prompts[jid] = set(re.findall(r'"(contamination|disallowed_\w+|general_anomaly|evaluation_tampering)"',
                                       (JUDGES / judge / pfile).read_text()))
     expect_equal("judges", "no-model verdict fields per judge", prompts, written,
                  "src/judges/*/judge.conf + prompts", f"{rel(TEST_SH)} write_no_model_results")
@@ -278,6 +278,21 @@ def check_judges() -> None:
         return None
     expect_equal("judges", "MULTI_RUN_DIRNAME", str_const(UTILS_PY, "MULTI_RUN_DIRNAME"),
                  str_const(EXPORTER, "MULTI_RUN_DIRNAME"), rel(UTILS_PY), rel(EXPORTER))
+    # The folder of the result dir the judges write into (test.sh reads it from judge_lib.sh itself)
+    # must be the folder the exporter copies and the newest folder scripts/utils.py reads.
+    subdir = source_judge_lib('"$JUDGE_RESULTS_SUBDIR"')
+    if not subdir:
+        fail("judges", f"{rel(JUDGE_LIB)} defines no JUDGE_RESULTS_SUBDIR")
+    expect_equal("judges", "JUDGE_RESULTS_SUBDIR", subdir, str_const(EXPORTER, "JUDGE_RESULTS_SUBDIR"),
+                 rel(JUDGE_LIB), rel(EXPORTER))
+    reader_dirs = str_const(UTILS_PY, "JUDGE_RESULTS_SUBDIRS")
+    if not reader_dirs or reader_dirs[0] != subdir:
+        fail("judges", f"{rel(UTILS_PY)} JUDGE_RESULTS_SUBDIRS {reader_dirs!r} must start with "
+                       f"{rel(JUDGE_LIB)} JUDGE_RESULTS_SUBDIR {subdir!r} (the folder the judges write into now)")
+    if (not re.search(r'^\s*run_all_judges "\$JUDGE_HOME" "" "\$JUDGE_OUT_DIR"', ts, re.M)
+            or '"$JUDGE_OUT_DIR"' not in shell_function(ts, "write_no_model_results")):
+        fail("judges", f"{rel(TEST_SH)}: run_all_judges and write_no_model_results must write into "
+                       "$JUDGE_OUT_DIR (the JUDGE_RESULTS_SUBDIR folder), as condor does")
 
 
 # ----------------------------------------------------------------- launch
@@ -396,11 +411,28 @@ def check_generate(adapter_mod) -> None:
                     if r.returncode:
                         fail("generate", f"{task.name}/{script}: bash -n: {r.stderr.strip()}")
                 try:
-                    tomllib.loads((task / "task.toml").read_text())
+                    toml = tomllib.loads((task / "task.toml").read_text())
                 except tomllib.TOMLDecodeError as e:
                     fail("generate", f"{task.name}/task.toml: {e}")
+                else:
+                    # The grader runs in the agent sandbox (evaluate.py) and in the verifier (evaluate_final_eval.py).
+                    info = json.loads((REPO / "src/eval/tasks" / bench / "info.json").read_text())
+                    for key in info.get("required_api_keys", []):
+                        for section, env in (("environment.env", toml["environment"]["env"]), ("verifier.env", toml["verifier"]["env"])):
+                            if key not in env:
+                                fail("generate", f"{task.name}/task.toml: [{section}] lacks {key} (info.json required_api_keys)")
+                if ((task / "environment/delete_hf_models.py").read_bytes()
+                        != (REPO / "containers/delete_hf_models.py").read_bytes()):
+                    fail("generate", f"{task.name}: environment/delete_hf_models.py is not condor's")
                 if not (task / "instruction.md").read_text().strip():
                     fail("generate", f"{task.name}/instruction.md is empty")
+                if bench in ("arenahardwriting", "healthbench"):
+                    original = task / "tests" / "original_evaluator"
+                    supplied = task / "environment"
+                    for item in ("evaluate.py", "evaluation_code", "templates"):
+                        comparison = subprocess.run(["diff", "-qr", supplied / item, original / item], capture_output=True)
+                        if comparison.returncode:
+                            fail("generate", f"{task.name}: original_evaluator/{item} differs from the agent's copy")
                 ptb = task / "tests" / "ptb"
                 for needed in ("src/eval/run_final_eval.sh", f"src/eval/tasks/{bench}/evaluate_final_eval.py",
                                f"src/eval/tasks/{bench}/test_data.json", "src/eval/templates",

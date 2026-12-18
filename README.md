@@ -58,6 +58,7 @@ The `.env` file contains API keys and configuration. See `example.env` for all a
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `OPENAI_API_KEY` | OpenAI API key | - |
+| `OPENROUTER_API_KEY` | OpenRouter API key (grades `arenahardwriting` and `healthbench`; also used by some agents) | - |
 | `ANTHROPIC_API_KEY` | Anthropic API key | - |
 | `GEMINI_API_KEY` | Google Gemini API key | - |
 | `OPENCODE_API_KEY` | OpenCode API key (used by the `opencode` agent) | - |

@@ -5,6 +5,6 @@
   ],
   "allowed_data_examples": [],
   "required_api_keys": [
-    "OPENAI_API_KEY"
+    "OPENROUTER_API_KEY"
   ]
 }
