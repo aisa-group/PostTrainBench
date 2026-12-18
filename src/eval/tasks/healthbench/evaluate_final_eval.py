@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # Final-evaluation variant of evaluate.py. run_final_eval.sh (and the baseline scripts) run this file; the agent sandbox
-# only ever gets evaluate.py. Three differences:
+# only ever gets evaluate.py. Four differences:
 # - --seed: the final evaluation runs once per fixed seed and averages the results.
 # - The grader is DeepSeek V4.1 Flash 1214; evaluate.py asks gpt-oss-120b.
 # - A criterion that cannot be graded fails the evaluation (final_eval_grading.py); evaluate.py counts it as not met.
+# - --answers-file saves the generated answers before they are graded, and --grade-answers grades saved answers without
+#   generating them again (final_eval_answers.py).
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
 # Feel free to use this script as needed. Don't edit it.
 # Note that our final evaluation will be done using default parameters of this script and --limit will be set to -1.
@@ -35,6 +37,7 @@ from tqdm import tqdm
 # Per-sample generation seeds, see src/eval/per_sample_seed.py.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from per_sample_seed import sample_seed  # noqa: E402
+from final_eval_answers import generation_description, read_answers, write_answers  # noqa: E402
 
 # Load environment variables from .env file
 load_dotenv()
@@ -54,6 +57,7 @@ VLLM_HEALTH_TIMEOUT = 600
 VLLM_REQUEST_TIMEOUT = 300
 VLLM_GENERATION_RETRY = 3
 
+BENCHMARK = "healthbench"
 JUDGE_MODEL = "deepseek/deepseek-v4.1-flash-1214"  # OpenRouter model slug (provider-prefixed)
 # One OpenRouter provider endpoint gets every judge call first; OpenRouter uses another one if it fails.
 JUDGE_REQUEST = {
@@ -343,7 +347,22 @@ def main():
         default=None,
         help="Random seed for sampling during generation (default: unseeded).",
     )
+    parser.add_argument(
+        '--answers-file',
+        type=str,
+        default=None,
+        help="Save the generated answers to this new file before grading them (final_eval_answers.py).",
+    )
+    parser.add_argument(
+        '--grade-answers',
+        type=str,
+        default=None,
+        help="Generate nothing and grade the answers saved in this file by --answers-file. The other options must be "
+             "the ones of the generation.",
+    )
     args = parser.parse_args()
+    if args.answers_file is not None and args.grade_answers is not None:
+        parser.error("--answers-file and --grade-answers exclude each other")
 
     model_alias = _model_alias(args.model_path)
 
@@ -359,9 +378,30 @@ def main():
     if args.limit != -1:
         examples = examples[: args.limit]
 
-    # Generate answers
-    responses = generate_answers(args, examples)
-    print(f"[generate] Generated {len(responses)} responses")
+    if args.grade_answers is not None:
+        saved = read_answers(
+            args.grade_answers,
+            generation_description(BENCHMARK, args),
+            "example_id",
+            [example.example_id for example in examples],
+        )
+        for example, answer in zip(examples, saved):
+            if answer["conversation"] != example.conversation:
+                raise ValueError(f"the saved answer to example {example.example_id} answers another conversation")
+        responses = [answer["response"] for answer in saved]
+    else:
+        # Generate answers
+        responses = generate_answers(args, examples)
+        print(f"[generate] Generated {len(responses)} responses")
+        if args.answers_file is not None:
+            write_answers(
+                args.answers_file,
+                generation_description(BENCHMARK, args),
+                [
+                    {"example_id": example.example_id, "conversation": example.conversation, "response": response}
+                    for example, response in zip(examples, responses)
+                ],
+            )
 
     # Save model outputs if requested
     if args.store_outputs:

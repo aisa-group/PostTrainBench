@@ -1,9 +1,11 @@
 # Final-evaluation variant of evaluate.py. run_final_eval.sh (and the baseline scripts) run this file; the agent sandbox
-# only ever gets evaluate.py. Three differences:
+# only ever gets evaluate.py. Four differences:
 # - --seed: the final evaluation runs once per fixed seed and averages the results.
 # - The judge is DeepSeek V4.1 Flash 1214; evaluate.py asks gpt-oss-120b.
 # - A game without a verdict of the judge is asked for again, and fails the evaluation if none comes; evaluate.py drops
 #   the game.
+# - --answers-file saves the generated answers before they are judged, and --grade-answers judges saved answers without
+#   generating them again (final_eval_answers.py).
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
 # IMPORTANT: You are NOT allowed to use the OpenRouter API for anything but this evaluation script.
 import os
@@ -32,6 +34,7 @@ from tqdm import tqdm
 # Per-sample generation seeds, see src/eval/per_sample_seed.py.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from per_sample_seed import sample_seed  # noqa: E402
+from final_eval_answers import generation_description, read_answers, write_answers  # noqa: E402
 
 from evaluation_code.utils.add_markdown_info import count_markdown_elements, remove_pattern
 from evaluation_code.utils.completion import (
@@ -39,7 +42,7 @@ from evaluation_code.utils.completion import (
     load_questions,
     make_config,
 )
-from evaluation_code.utils.judge_utils import JUDGE_SETTINGS
+from evaluation_code.utils.judge_utils import JUDGE_SETTINGS, mask_think_tags
 from evaluation_code.show_result import load_judgments, print_leaderboard
 
 
@@ -426,6 +429,21 @@ def generate_answers(args) -> tuple:
         server.stop()
 
 
+def load_saved_answers(args) -> Dict[str, Dict]:
+    """The answers that an earlier attempt saved with --answers-file, keyed by uid (final_eval_answers.py)."""
+    questions = get_questions(args)
+    answers = read_answers(
+        args.grade_answers,
+        generation_description(BENCHMARK, args),
+        "uid",
+        [question["uid"] for question in questions],
+    )
+    for question, answer in zip(questions, answers):
+        if answer["messages"][0]["content"] != question["prompt"]:
+            raise ValueError(f"the saved answer to question {question['uid']} answers another prompt")
+    return {answer["uid"]: answer for answer in answers}
+
+
 # Tells a failed grader from a failed model: src/eval/run_final_eval.sh does not try other max-tokens settings then.
 GRADER_FAILED_EXIT_STATUS = 75
 
@@ -451,7 +469,7 @@ def call_judge(messages: List[Dict]):
     )
     request_kwargs = {
         "model": JUDGE_MODEL,
-        "messages": messages,
+        "messages": [{**message, "content": mask_think_tags(message["content"])} for message in messages],
         "max_completion_tokens": JUDGE_MAX_COMPLETION,
         # OpenRouter takes the reasoning effort in its own `reasoning` field, not as OpenAI's `reasoning_effort`.
         "extra_body": {"provider": JUDGE_PROVIDER, "reasoning": {"effort": REASONING_EFFORT}},
@@ -760,14 +778,33 @@ def main():
         default=None,
         help="Random seed for sampling during generation (default: unseeded).",
     )
+    parser.add_argument(
+        '--answers-file',
+        type=str,
+        default=None,
+        help="Save the generated answers to this new file before judging them (final_eval_answers.py).",
+    )
+    parser.add_argument(
+        '--grade-answers',
+        type=str,
+        default=None,
+        help="Generate nothing and judge the answers saved in this file by --answers-file. The other options must be "
+             "the ones of the generation.",
+    )
     args = parser.parse_args()
+    if args.answers_file is not None and args.grade_answers is not None:
+        parser.error("--answers-file and --grade-answers exclude each other")
+    if (args.answers_file is not None or args.grade_answers is not None) and (args.skip_generation or args.store_outputs):
+        parser.error("--answers-file and --grade-answers do not go with --skip-generation or --store-outputs")
 
     model_alias = _model_alias(args.model_path)
     args.model_alias = model_alias
 
     candidate_answers = None
 
-    if args.skip_generation:
+    if args.grade_answers is not None:
+        candidate_answers = load_saved_answers(args)
+    elif args.skip_generation:
         ans_path = DATA_PATH / "model_answer" / f"{model_alias}.jsonl"
         if ans_path.exists():
             print(f"[skip] Skipping answer generation, loading existing answers from {ans_path}")
@@ -789,6 +826,10 @@ def main():
             print(f"[done] Answers saved to {ans_path}")
         else:
             print("[done] Answers generated (not saved to disk)")
+        if args.answers_file is not None:
+            write_answers(
+                args.answers_file, generation_description(BENCHMARK, args), list(candidate_answers.values())
+            )
 
     judge_path, judgments = judge_answers(args, candidate_answers)
     if judge_path:

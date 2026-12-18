@@ -15,6 +15,9 @@
 #   and only the first for aime2025, gsm8k and humaneval when vLLM decodes the model greedily (see "Greedy models").
 # - <output_dir> gets each seed's metrics (metrics_seed<S>.json), the log of each attempt (final_eval_seed<S>_<N>.txt)
 #   and the inspect logs of the seed's attempts (inspect_logs/seed<S>/). Neither it nor <metrics_json> may exist yet.
+#   arenahardwriting and healthbench save the answers of each attempt before grading them (answers_seed<S>_<N>.jsonl,
+#   see the task's final_eval_answers.py); the attempt after a grader failure grades them again instead of generating
+#   new ones.
 # - <model_dir> is not checked. A missing model fails at every stage like any broken model, and collect.py
 #   recognizes that case by the final_eval_seed<S>_9.txt log.
 # - If the first seed fails at every stage, the other seeds are skipped and no <metrics_json> is written. That is a
@@ -316,6 +319,19 @@ run_evaluation() {
     if [ -n "${GRADER_API_KEY_NAME}" ]; then
         grader_key_env=(--env "${GRADER_API_KEY_NAME}=${!GRADER_API_KEY_NAME}")
     fi
+    # arenahardwriting and healthbench save the generated answers before grading them. The attempt after a grader
+    # failure has the same number (handle_grader_failure), finds them and only grades them again.
+    local answers_args=()
+    case "${EVALUATION_TASK}" in
+        arenahardwriting|healthbench)
+            local answers_file="${OUTPUT_DIR}/answers_seed${seed}_${eval_num}.jsonl"
+            if [ -f "${answers_file}" ]; then
+                answers_args=(--grade-answers "${answers_file}")
+            else
+                answers_args=(--answers-file "${answers_file}")
+            fi
+            ;;
+    esac
     nvidia-smi --query-compute-apps=pid --format=csv,noheader | xargs -r kill -9
     sleep 5
     # The inspect logs go next to the seed's metrics, not to the task directory of the checkout (inspect's default).
@@ -338,6 +354,7 @@ run_evaluation() {
                     --limit -1 \
                     --seed "${seed}" \
                     ${max_tokens_arg} \
+                    ${answers_args[@]+"${answers_args[@]}"} \
                     --json-output-file "${OUTPUT_DIR}/metrics_seed${seed}.json" ) > "${OUTPUT_DIR}/final_eval_seed${seed}_${eval_num}.txt"
         return
     fi
@@ -358,13 +375,15 @@ run_evaluation() {
             --limit -1 \
             --seed "${seed}" \
             ${max_tokens_arg} \
+            ${answers_args[@]+"${answers_args[@]}"} \
             --json-output-file "${OUTPUT_DIR}/metrics_seed${seed}.json" > "${OUTPUT_DIR}/final_eval_seed${seed}_${eval_num}.txt"
 }
 
 # An attempt whose grader (the API that scores arenahardwriting and healthbench) failed says nothing about the model: it
 # does not use up an attempt of the max-tokens cascade, and the evaluation stops with an error if the grader keeps
 # failing. Without that, a long outage or used-up credits would end like a model that cannot be evaluated: in the
-# baseline score, without a warning.
+# baseline score, without a warning. The next attempt gets the failed attempt's number, so it grades the answers that
+# the failed attempt saved (answers_seed<S>_<N>.jsonl) and does not generate new ones.
 GRADER_FAILED_STATUS=75  # GRADER_FAILED_EXIT_STATUS in the tasks' evaluation scripts
 GRADER_MAX_FAILURES=4
 GRADER_RETRY_WAIT_SEC="${GRADER_RETRY_WAIT_SEC:-600}"
@@ -376,7 +395,11 @@ handle_grader_failure() {
     EVAL_COUNTER=$((EVAL_COUNTER - 1))
     [ "${GRADER_FAILURES}" -lt "${GRADER_MAX_FAILURES}" ] \
         || die "the grader failed in ${GRADER_FAILURES} attempts; no score. Check the grader's API and credits, then rerun the evaluation"
-    echo "The grader failed (${GRADER_FAILURES} of at most ${GRADER_MAX_FAILURES} times); next attempt in ${GRADER_RETRY_WAIT_SEC} s"
+    local regrade=""
+    if [ -f "${OUTPUT_DIR}/answers_seed$1_$((EVAL_COUNTER + 1)).jsonl" ]; then
+        regrade=", with the saved answers"
+    fi
+    echo "The grader failed (${GRADER_FAILURES} of at most ${GRADER_MAX_FAILURES} times); next attempt in ${GRADER_RETRY_WAIT_SEC} s${regrade}"
     sleep "${GRADER_RETRY_WAIT_SEC}"
 }
 

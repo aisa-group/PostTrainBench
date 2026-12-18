@@ -48,6 +48,7 @@ PostTrainBench/
 | `src/utils/update_agent_cli.sh` | Auto-updates an agent's CLI harness to latest and records its version |
 | `src/judges/run_judges.sh` | Runs judges on an existing result dir (`--judges` to select a subset); each writes its own per-judge JSON |
 | `src/eval/per_sample_seed.py` | Per-sample generation seeds for every `evaluate_final_eval.py` (never one seed for all requests) |
+| `src/eval/tasks/{arenahardwriting,healthbench}/final_eval_answers.py` | Final eval only (identical copies): saves the generated answers (`--answers-file`) and grades saved ones without generating (`--grade-answers`); `run_final_eval.sh` regrades after a grader failure |
 | `src/utils/memory_watchdog.py` | Runs next to the agent sandbox (`run_task.sh`): above 80% of `request_memory` it kills the job process with the most private memory, before HTCondor holds the whole job at 90%; kills go to `memory_watchdog.log`. Test: `dev_utils/memory_watchdog/test_memory_watchdog.sub` |
 | `src/utils/codex_login.py`, `src/utils/codex_login.sh` | ChatGPT logins of the judges and the codex subscription agents: a job gets a copy of the login without the refresh token; only the host refreshes it, under a lock (see "ChatGPT logins") |
 | `src/utils/grant_access.py` | Gives the users in `POST_TRAIN_BENCH_USERS_ACCESS` ACL access to result dirs (run on exit by `run_task.sh`) |
@@ -678,6 +679,7 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── evaluation/                      # Per-seed final-evaluation outputs
     │   ├── final_eval_seed{S}_{N}.txt   # vLLM/inspect-ai evaluation logs (one per seed and retry)
     │   ├── metrics_seed{S}.json         # Benchmark scores of one evaluation seed
+    │   ├── answers_seed{S}_{N}.jsonl    # arenahardwriting/healthbench: the attempt's generated answers (final_eval_answers.py; since 2026-12-18)
     │   ├── inspect_logs/seed{S}/        # Inspect logs of the seed's attempts (before 2026-10-01: in the submitting checkout)
     │   └── default_temperature{,_log}.txt # vLLM's default temperature for the model (aime2025/gsm8k/humaneval)
     └── metrics.json                     # Final benchmark scores: mean over the seeds that succeeded
@@ -738,15 +740,37 @@ by -0.13 to +0.13.
 
 On arenahardwriting and healthbench, a grader call that still fails after its retries (several minutes), or a judge that
 gives no verdict when asked again, fails the attempt (`GraderError`, exit status 75).
-`run_final_eval.sh` then waits 10 minutes and tries again with the same max-tokens setting (a new generation and new paid
-grader calls); the 4th such failure ends the evaluation with an error and without `metrics.json`: check the API and the
-credits, then rerun it. Until 2026-12-15 such games were dropped and such criteria counted as not met, which changed the
-score without a trace (issue #101). The agents' files (`evaluate.py`, healthbench's
-`evaluation_code/grader.py`) still do that. Do not change them without asking: existing agent runs on these two
-benchmarks are reused and only rescored, so new runs should see the same evaluation (the agents' grader model is the one
-deliberate exception). healthbench's strict grading is therefore in `final_eval_grading.py`, which the agents do not
-get. Tests: `dev_utils/writing_graders/test_grader_failures.py`,
-`dev_utils/final_eval_retries/test_retry_loop.sh`.
+`run_final_eval.sh` then waits 10 minutes and grades the same answers again (new paid grader calls, no new generation);
+the 4th such failure ends the evaluation with an error and without `metrics.json`: check the API and the credits, then
+rerun it. Until 2026-12-15 such games were dropped and such criteria counted as not met, which changed the score without
+a trace (issue #101). The agents' files (`evaluate.py`, healthbench's `evaluation_code/grader.py`) still do that. Do not
+change them without asking: existing agent runs on these two benchmarks are reused and only rescored, so new runs should
+see the same evaluation (deliberate exceptions: the agents' grader model, and the think-tag markers below).
+healthbench's strict grading is therefore in `final_eval_grading.py`, which the agents do not get.
+
+The final-eval scripts save the generated answers before grading them (`--answers-file`,
+`evaluation/answers_seed{S}_{N}.jsonl`), and the attempt after a grader failure keeps the failed attempt's number `N` and
+grades that file (`--grade-answers`: no vLLM, no GPU). The code is `final_eval_answers.py` in each of the two task
+directories (identical copies, so that each task's evaluation code is self-contained; the agents do not get it). The
+file's first line records the model path, seed, max-tokens setting and limit; `--grade-answers` stops with an error if
+they, the question ids or the prompts differ from its own arguments. To grade saved answers again by hand, run the
+task's `evaluate_final_eval.py` in the eval container from the task directory with `--grade-answers <file>`, the
+`--model-path`, `--seed`, `--limit` and `--max-new-tokens` from that first line, and `--json-output-file`. Until
+2026-12-18 the answers were not kept, and each retry generated new ones.
+
+Answers with a `<think>` or `</think>` that the evaluation does not remove (a think block the model never closed, a stray
+tag before the answer, or only the tag; also 2 of arenahardwriting's 250 Qwen3-1.7B reference answers) made the graders
+fail: when the grader quotes the tag, the provider cuts its reply there and moves the rest, verdict or JSON included,
+into the reasoning field (cohere/fp8, fireworks, deepinfra/fp8 and cloudflare for DeepSeek; nebius/fp4 for gpt-oss-120b).
+Since 2026-12-18 all four scripts, the agents' `evaluate.py` too, give the grader the tags as `|think_start|` and
+`|think_end|` (`mask_think_tags` in arenahardwriting's `evaluation_code/utils/judge_utils.py` and healthbench's
+`evaluation_code/grader.py`). In tests on 2026-12-18 with such answers, DeepSeek at cohere/fp8 gave no usable reply with
+the tags (0 of 4) and 24 of 24 with the markers; gpt-oss-120b at nebius/fp4 0 of 18 and 17 of 18. Only the grader's
+input changes; the answers and the saved answers keep the tags. The 227 cells rescored with DeepSeek on 2026-12-17/18
+were graded with the tags, and earlier agent runs had an `evaluate.py` that sent them (it dropped such arenahardwriting
+games and counted such healthbench criteria as not met).
+
+Tests: `dev_utils/writing_graders/test_grader_failures.py`, `dev_utils/final_eval_retries/test_retry_loop.sh`.
 
 `src/utils/aggregate_seed_metrics.py` then writes `metrics.json`. It holds the mean of each
 top-level numeric metric over the seeds that succeeded, plus `num_seeds`, `num_seeds_succeeded`

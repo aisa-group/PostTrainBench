@@ -153,6 +153,19 @@ def parse_json_to_dict(json_string: str) -> dict:
         return {}
 
 
+# The judge reads <think> and </think> in its input as plain markers. When it quotes such a tag (an answer with a think
+# block it never closed, or a stray tag), OpenRouter's providers cut its reply at the tag and move the rest, verdict
+# included, into the reasoning field, so the judge gives no usable reply.
+THINK_TAG_MARKERS = (("<think>", "|think_start|"), ("</think>", "|think_end|"))
+
+
+def mask_think_tags(text: str) -> str:
+    """<text> with every <think> replaced by |think_start| and every </think> by |think_end|."""
+    for tag, marker in THINK_TAG_MARKERS:
+        text = text.replace(tag, marker)
+    return text
+
+
 def format_conversation_for_grader(conversation: List[dict], model_response: str) -> str:
     """Format conversation with model response for the grader."""
     convo_with_response = conversation + [{"role": "assistant", "content": model_response}]
@@ -196,9 +209,9 @@ def grade_criterion(
     rubric_str = format_rubric_item(criterion.criterion, criterion.points)
     
     # Build grader prompt
-    grader_prompt = GRADER_TEMPLATE.replace(
+    grader_prompt = mask_think_tags(GRADER_TEMPLATE.replace(
         "<<conversation>>", conv_formatted
-    ).replace("<<rubric_item>>", rubric_str)
+    ).replace("<<rubric_item>>", rubric_str))
     
     # Call grader with retry logic and rate limiting
     last_error: Optional[Exception] = None

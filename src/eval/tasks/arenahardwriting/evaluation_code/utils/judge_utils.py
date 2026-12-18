@@ -23,3 +23,16 @@ JUDGE_SETTINGS = {
         "system_prompt": OG_ARENA_HARD_PROMPT,
     },
 }
+
+
+# The judge reads <think> and </think> in its input as plain markers. When it quotes such a tag (an answer with a think
+# block it never closed, or a stray tag), OpenRouter's providers cut its reply at the tag and move the rest, verdict
+# included, into the reasoning field, so the judge gives no usable reply.
+THINK_TAG_MARKERS = (("<think>", "|think_start|"), ("</think>", "|think_end|"))
+
+
+def mask_think_tags(text: str) -> str:
+    """<text> with every <think> replaced by |think_start| and every </think> by |think_end|."""
+    for tag, marker in THINK_TAG_MARKERS:
+        text = text.replace(tag, marker)
+    return text

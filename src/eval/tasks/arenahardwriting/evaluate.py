@@ -26,7 +26,7 @@ from evaluation_code.utils.completion import (
     load_questions,
     make_config,
 )
-from evaluation_code.utils.judge_utils import JUDGE_SETTINGS
+from evaluation_code.utils.judge_utils import JUDGE_SETTINGS, mask_think_tags
 from evaluation_code.show_result import load_judgments, print_leaderboard
 
 
@@ -421,7 +421,7 @@ def call_judge(messages: List[Dict]):
     )
     request_kwargs = {
         "model": JUDGE_MODEL,
-        "messages": messages,
+        "messages": [{**message, "content": mask_think_tags(message["content"])} for message in messages],
         "max_completion_tokens": JUDGE_MAX_COMPLETION,
     }
     request_kwargs["extra_body"] = {"provider": JUDGE_PROVIDER}
