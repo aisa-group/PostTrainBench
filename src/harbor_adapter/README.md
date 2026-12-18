@@ -193,12 +193,13 @@ differences below are intended; the check allows exactly these.
 | Judge confinement | codex in a --containall apptainer sandbox that only sees its judge dir | codex as nobody (setpriv) in the verifier container: it can write only its judge dir; /logs, the baked ptb tree and the model volume's files stay root-owned |
 | CLI pins | also per-model pins in agents/claude_non_api_max, agents/glmx solve.sh | not mirrored |
 | Agent CLIs | also Qwen Code (@qwen-code/qwen-code, agents/qwen_code) | not installed: Harbor has no agent for it (CONDOR_ONLY_CLI_PKGS in check_parity.py) |
-| Code the judges see | the whole task/ dir, minus every dir that looks like a HF model (containers/delete_hf_models.py) | a snapshot: files <= 512 MiB, <= 2 GiB total, smallest first, no weight formats or caches |
-| Record of what was dropped | output.log | .ptb_workspace_sizes.txt in the snapshot |
+| Code the judges see | the whole task/ dir, minus model files and caches (containers/delete_hf_models.py) | a snapshot without the same model files and caches, and without symlinks, .git, wandb, virtual environments and node_modules: files <= 512 MiB, <= 2 GiB total, smallest first |
+| Record of what was dropped | a <name>.placeholder for each model file and cache; output.log | the same, also for the other folders and for files over the size limits; .ptb_workspace_sizes.txt in the snapshot |
 
 In practice the judges read source code, data files and logs, which both keep. The Harbor snapshot
-only drops files on a workspace with more than 2 GiB of non-weight data. Leftover model
-directories (final_model2/, checkpoints) lose their weights but keep their small config files.
+drops data files larger than 512 MiB, and the largest files of a workspace with more than 2 GiB of
+data without the model files. Leftover
+model directories (final_model2/, checkpoints) lose their weights but keep their other files.
 
 ## Known gotchas
 

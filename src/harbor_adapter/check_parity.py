@@ -421,6 +421,9 @@ def check_generate(adapter_mod) -> None:
                         for section, env in (("environment.env", toml["environment"]["env"]), ("verifier.env", toml["verifier"]["env"])):
                             if key not in env:
                                 fail("generate", f"{task.name}/task.toml: [{section}] lacks {key} (info.json required_api_keys)")
+                if ((task / "environment/delete_hf_models.py").read_bytes()
+                        != (REPO / "containers/delete_hf_models.py").read_bytes()):
+                    fail("generate", f"{task.name}: environment/delete_hf_models.py is not condor's")
                 if not (task / "instruction.md").read_text().strip():
                     fail("generate", f"{task.name}/instruction.md is empty")
                 if bench in ("arenahardwriting", "healthbench"):

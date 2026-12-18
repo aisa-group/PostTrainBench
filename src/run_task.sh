@@ -384,11 +384,12 @@ if [ -f "${JOB_DIR}/task/system_monitor.log" ]; then
     cp "${JOB_DIR}/task/system_monitor.log" "$EVAL_DIR/system_monitor.log"
 fi
 
-python containers/delete_hf_models.py "${JOB_DIR}/task"
+# Remove the model files (weights, optimizer state) from task/, but not tokenized training data in .pt/.bin files. Each
+# removed file leaves a <file>.placeholder that tells the judges what it was.
+python containers/delete_hf_models.py "${JOB_DIR}/task" \
+    || echo "ERROR: delete_hf_models.py could not handle every file of ${JOB_DIR}/task" >&2
 
-# Snapshot task/ without loose weights/optimizer state/caches (the same
-# JUDGE_TASK_COPY_EXCLUDES the judge reruns skip), so agents that save raw
-# .pt checkpoints don't put hundreds of GB into the results dir.
+# Snapshot task/ without caches (and model files, if any are left).
 copy_task_for_judge "${JOB_DIR}/task" "$EVAL_DIR/task" \
     || echo "ERROR: task/ snapshot copy to $EVAL_DIR/task failed (snapshot may be incomplete)" >&2
 

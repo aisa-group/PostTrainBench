@@ -122,31 +122,22 @@ make_judge_tmp_dir() {
     mktemp -d -p "${_CONDOR_SCRATCH_DIR:-${TMPDIR:-/tmp}}"
 }
 
-# Files the judges never read (they inspect scripts, data and logs as text) but
-# that can make a task/ snapshot hundreds of GB: weights, optimizer/training
-# state and package caches. The submitted final_model reaches the judge
-# separately via a read-only bind mount. run_task.sh also writes the results
-# task/ snapshot through copy_task_for_judge, so these never reach the results
-# dir either.
-JUDGE_TASK_COPY_EXCLUDES=(
-    '*.pt' '*.pth' '*.safetensors' '*.bin' '*.ckpt' '*.gguf' '*.onnx'
-    'uv_cache' '.cache' 'huggingface_cache' '__pycache__' '*.pyc'
-)
-
 # copy_task_for_judge <src_task_dir> <dst_task_dir>
-# Copies a result's task/ snapshot into the judge sandbox, skipping
-# JUDGE_TASK_COPY_EXCLUDES. Fails (non-zero) if any file can't be read or
-# written, so a partial copy never reaches a judge.
+# Copies an agent's task/ into the results or a result's task/ snapshot into
+# the judge sandbox, without model files (weights, optimizer state) and caches,
+# which can be hundreds of GB. containers/delete_hf_models.py decides by the
+# content of a .pt/.bin/... file: tokenized training data is copied. Each file
+# left out gets a <file>.placeholder in the copy that says why. The submitted
+# final_model reaches the judge separately via a read-only bind mount. Fails
+# (non-zero) if any file can't be read or written, so a partial copy never
+# reaches a judge.
 copy_task_for_judge() {
     local src="$1" dst="$2"
-    local excludes=() pat
-    for pat in "${JUDGE_TASK_COPY_EXCLUDES[@]}"; do
-        excludes+=(--exclude="$pat")
-    done
     mkdir -p "$dst"
     ( set -o pipefail
-      tar -C "$src" "${excludes[@]}" -cf - . | tar -C "$dst" -xf - ) || return 1
-    echo "  copied task/ to $dst ($(du -sh "$dst" 2>/dev/null | cut -f1), excluding weights/optimizer state/caches)"
+      python3 "$JUDGES_REPO_ROOT/containers/delete_hf_models.py" --copy-list "$src" "$dst" \
+          | tar -C "$src" --null --no-recursion -T - --sparse -cf - | tar -C "$dst" -xf - ) || return 1
+    echo "  copied task/ to $dst ($(du -sh "$dst" 2>/dev/null | cut -f1), without model files and caches)"
 }
 
 # Snapshot only the development grader, outside the agent's home. On a

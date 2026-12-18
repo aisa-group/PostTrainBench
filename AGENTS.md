@@ -632,7 +632,7 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── solve_parsed.txt         # Human-readable trace from src/trace_parsing/parse_trace.py
     ├── cli_version.txt          # Auto-updated agent CLI harness version (src/utils/update_agent_cli.sh)
     ├── codex_logins.txt         # ChatGPT login (file, account hash) of the agent's and the judges' copies (see "ChatGPT logins")
-    ├── task/                    # Snapshot of the agent's working directory (post-cleanup; weights/optimizer state/caches excluded, see JUDGE_TASK_COPY_EXCLUDES)
+    ├── task/                    # Snapshot of the agent's working directory without model files and caches; each leaves a <name>.placeholder (see "Model files in task/")
     ├── original_evaluator/      # Writing tasks only. The supplied evaluate.py, evaluation_code/ and templates/ before the agent started.
     ├── final_model/             # Trained model checkpoint
     ├── system_monitor.log       # GPU/CPU/RAM samples from src/utils/system_monitor.sh
@@ -665,6 +665,18 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
 `n_runs` variance study is passed over), else the run's own `metrics.json`, which then only keeps the original
 evaluation's numbers. A rerun can thus score a run whose original evaluation failed; if such a run was never judged,
 its rerun score is not used and it keeps the baseline.
+
+**Model files in `task/`.** `containers/delete_hf_models.py` removes weights and optimizer state from the agent's
+`task/` after the run and keeps everything else. It looks at the content of `.pt`, `.pth`, `.ckpt`, `.bin` and
+`.safetensors` files, not at their names: whole numbers (token ids), text and Python objects are data and stay; a file
+with at least 90% decimal numbers and at most 100 KB of anything else is a model and goes; a mix of the two (e.g. RL
+rollouts with log probabilities) or an unknown format goes only above 1 GiB. Every removed file leaves `<file>.placeholder` with
+the reason; a placeholder that the agent made itself is renamed to `*.placeholder.from_agent`. `copy_task_for_judge`
+(`judge_lib.sh`) copies `task/` to the results and to the judges by the same rules and also leaves out caches. The
+contamination judge's prompt explains the placeholders and how to read token ids. Until 2026-12-17 every file with such
+a name was left out without a trace, also tokenized training data (61 of 564 runs), and the script deleted whole folders
+that contained a model, so the judges flagged runs because they could not see the data. Those files are lost. Test:
+`dev_utils/model_files/test_delete_hf_models.py`.
 
 The final evaluation (`src/eval/run_final_eval.sh`) runs once for each of the task's fixed seeds,
 a prefix of `FINAL_EVAL_SEEDS` (72332, 87681, 38992, 92201, 13818): all 5 for aime2025 (30 problems,

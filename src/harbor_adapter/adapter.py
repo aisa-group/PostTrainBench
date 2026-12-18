@@ -322,6 +322,8 @@ fi
         collect_dst = env_dir / "ptb_collect.sh"
         shutil.copy(TEMPLATE_DIR / "environment" / "ptb_collect.sh", collect_dst)
         collect_dst.chmod(0o755)
+        # It imports condor's check for model files, installed next to it.
+        shutil.copy(self.posttrainbench_root / "containers" / "delete_hf_models.py", env_dir / "delete_hf_models.py")
 
         # Self-decontamination tooling (mirrors run_task.sh): the judges'
         # n-gram checker and the benchmark test set, installed by the
