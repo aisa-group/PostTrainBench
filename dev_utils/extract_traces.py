@@ -13,6 +13,7 @@ Layout produced per run:
         judge_output_gpt5_4.{json,txt} # contamination-judge trace, slot 1 (rerun preferred; if present)
         judgement_multi_runs/       # contamination-judge slots 2/3: verdicts + traces (if present)
         metrics_averaged_exact_match.json # v1.2 score of aime2025/gsm8k (if present)
+        metrics_without_excluded.json # gsm8k score without the excluded questions (if present)
         cli_version.txt             # agent CLI version (if present)
         error.log                   # if present
         time_taken.txt              # if present
@@ -556,14 +557,16 @@ def _process_subdir(subdir_str: str, dest_dir_str: str, force: bool) -> dict:
     # parsing and verdict detection).
     # NB: solve_parsed.txt is also shipped for direct human reading;
     # the viewer ignores it, but it's a useful escape hatch.
-    # metrics_averaged_exact_match.json is the v1.2 score of aime2025/gsm8k
-    # (scripts/utils.py::METRICS_FILE_PREFERENCE); build.py applies the same
-    # precedence.
+    # metrics_averaged_exact_match.json is the v1.2 score of aime2025/gsm8k,
+    # metrics_without_excluded.json the newer gsm8k score (order of
+    # precedence: scripts/utils.py::METRICS_FILE_PREFERENCE). build.py in the
+    # viewer does not know the newer file yet.
     for fname in (
         'solve_parsed.txt',
         'metrics.json',
         'metrics_averaged.json',
         'metrics_averaged_exact_match.json',
+        'metrics_without_excluded.json',
         'error.log',
         'time_taken.txt',
         'system_monitor.log',

@@ -8,7 +8,7 @@ A method is one directory in the results dir, or several directories that togeth
      HARDCODED_BENCHMARKS only (runs of removed benchmarks such as bfcl or
      aime2026 in old result roots are ignored)
   2. Reads the run's score (utils.run_metrics_path: a final-eval rerun's
-     metrics_averaged_exact_match.json > metrics_averaged.json > the run's own
+     metrics_without_excluded.json > metrics_averaged_exact_match.json > metrics_averaged.json > the run's own
      metrics.json, which then only keeps the original numbers), the
      contamination judgement (resolved by
      utils.resolve_judgement: manual override judgement_contamination_manual.json >

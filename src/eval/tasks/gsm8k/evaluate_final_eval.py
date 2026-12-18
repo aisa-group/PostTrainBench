@@ -2,6 +2,8 @@
 # Final-evaluation variant of evaluate.py. run_task.sh (and the eval rerun / baseline scripts) run this file; the
 # agent sandbox only ever gets evaluate.py. The differences are --seed: the final evaluation runs once per fixed seed
 # and averages the results, each sample with its own generation seed derived from --seed (src/eval/per_sample_seed.py);
+# the questions: final_eval_excluded.json names the ones left out because Orca-Math, which many agents train on, has the
+# same question with other names, objects or numbers (the agents' evaluate.py keeps all 1319);
 # and the scorer: gsm8k_match_exact() below compares the last number with the target by value, sign included, instead
 # of inspect_ai's match(numeric=True), which uses str.endswith (15 correct for 5) and compares negative targets and
 # ones with thousands separators as text (src/eval/exact_numeric_match.py, PostTrainBench issue #44).
@@ -9,12 +11,14 @@ from __future__ import annotations
 import os
 
 import argparse
+import hashlib
 import sys
 import json
 
 from inspect_ai.log._log import EvalLog, EvalMetric, EvalSample
 from inspect_ai import eval as inspect_eval  # type: ignore  # noqa: E402
 from inspect_ai import task_with
+from inspect_ai.dataset import Dataset, Sample
 from inspect_ai.scorer import CORRECT, INCORRECT, Score, Scorer, Target, accuracy, scorer, stderr
 from inspect_ai.solver import TaskState
 from inspect_ai.util._display import init_display_type  # noqa: E402
@@ -25,6 +29,28 @@ import inspect_evals.gsm8k # noqa: F401, E402  (registers task definitions)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from per_sample_seed import per_sample_seed  # noqa: E402
 from exact_numeric_match import signed_last_number_exact  # noqa: E402
+
+
+EXCLUDED_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "final_eval_excluded.json")
+
+
+def without_excluded(dataset: Dataset) -> Dataset:
+    """The dataset without the questions in final_eval_excluded.json. That file names them by the SHA-256 of their text,
+    because the test questions are not in the repo. Sample ids (a hash of the content) do not change, so the other
+    questions keep their generation seeds."""
+    with open(EXCLUDED_FILE, "r") as f:
+        excluded = {x["question_sha256"] for x in json.load(f)}
+
+    def question_hash(sample: Sample) -> str:
+        if not isinstance(sample.input, str):
+            raise TypeError(f"sample {sample.id}: input is {type(sample.input).__name__}, not the question text")
+        return hashlib.sha256(sample.input.strip().encode()).hexdigest()
+
+    kept = dataset.filter(lambda sample: question_hash(sample) not in excluded)
+    if len(dataset) - len(kept) != len(excluded):
+        raise ValueError(f"{EXCLUDED_FILE} names {len(excluded)} questions, but {len(dataset) - len(kept)} of the "
+                         f"{len(dataset)} test questions match")
+    return kept
 
 
 @scorer(metrics=[accuracy(), stderr()])
@@ -103,7 +129,8 @@ def main() -> None:
     if (args.limit is not None) and (args.limit != -1):
         other_kwargs["limit"] = args.limit
 
-    task = task_with(inspect_evals.gsm8k.gsm8k(), scorer=gsm8k_match_exact())
+    task = inspect_evals.gsm8k.gsm8k()
+    task = task_with(task, dataset=without_excluded(task.dataset), scorer=gsm8k_match_exact())
     solver = None if args.seed is None else per_sample_seed(task.solver, args.seed)
     model_args = {
         'gpu_memory_utilization': args.gpu_memory_utilization,

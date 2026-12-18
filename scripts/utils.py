@@ -439,18 +439,38 @@ def walk_latest_runs(
 # (scripts/rerun_final_eval_parallel.py, scripts/rerun_eval_n_times.sh) writes metrics_averaged.json next to it, and
 # scripts/rescore_exact_match.py rescores that rerun into metrics_averaged_exact_match.json (aime2025, gsm8k; issue
 # #44). The newest evaluation is the run's score; metrics.json then only keeps the numbers of the original one.
-METRICS_FILE_PREFERENCE = ("metrics_averaged_exact_match.json", "metrics_averaged.json", "metrics.json")
+# scripts/rescore_gsm8k_exclusion.py rescores any of them without gsm8k's excluded questions (final_eval_excluded.json) into
+# metrics_without_excluded.json, which names the file and score it was made from ("rescored_from"). It counts only while
+# that is still the run's newest evaluation.
+WITHOUT_EXCLUDED_METRICS_FILE = "metrics_without_excluded.json"
+METRICS_FILE_PREFERENCE = (WITHOUT_EXCLUDED_METRICS_FILE, "metrics_averaged_exact_match.json", "metrics_averaged.json",
+                           "metrics.json")
 
 
 def run_metrics_path(run_dir: str) -> str:
     """The file whose accuracy is the run's score: the first of METRICS_FILE_PREFERENCE in run_dir.
 
-    A metrics_averaged*.json counts only in the format of src/utils/aggregate_seed_metrics.py (per_seed). An older
+    metrics_without_excluded.json is passed over if it was made from another evaluation than the newest one.
+    A file other than metrics.json counts only in the format of src/utils/aggregate_seed_metrics.py (per_seed). An older
     metrics_averaged.json of a pre-v1.2 variance study (n_runs/per_run, no top-level accuracy; a few healthbench
     runs in Hardik's results) is no final-eval rerun and is passed over; any other format raises ValueError. Returns
     the metrics.json path, existing or not, when no rerun file counts.
     """
-    for name in METRICS_FILE_PREFERENCE[:-1]:
+    newest = newest_evaluation_path(run_dir)
+    rescored = os.path.join(run_dir, WITHOUT_EXCLUDED_METRICS_FILE)
+    if os.path.exists(rescored):
+        with open(rescored, "r") as f:
+            source = json.load(f)["rescored_from"]
+        with open(newest, "r") as f:
+            accuracy = json.load(f)["accuracy"]
+        if source == {"file": os.path.basename(newest), "accuracy": accuracy}:
+            return rescored
+    return newest
+
+
+def newest_evaluation_path(run_dir: str) -> str:
+    """run_metrics_path without metrics_without_excluded.json."""
+    for name in METRICS_FILE_PREFERENCE[1:-1]:
         path = os.path.join(run_dir, name)
         if not os.path.exists(path):
             continue

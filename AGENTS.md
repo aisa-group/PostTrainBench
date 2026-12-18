@@ -364,7 +364,14 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
      and gsm8k, `src/eval/exact_numeric_match.py`: upstream `match(numeric=True)` compares with `str.endswith`, so 711
      counts for 11, and gsm8k's negative and thousands-separator targets as text, issue #44; a last number upstream
      cannot parse, such as `35²13` from `3*5²*13`, crashes its scorer and so the attempt, and is wrong here;
-     `scripts/rescore_exact_match.py` rescores finished reruns from their inspect logs). Keep it in sync
+     `scripts/rescore_exact_match.py` rescores finished reruns from their inspect logs). gsm8k's final evaluation also
+     leaves out the 55 test questions in `src/eval/tasks/gsm8k/final_eval_excluded.json` (Orca-Math, which many agents
+     train on, has the same question with other names, objects or numbers; chosen by hand on 2026-12-17, named by hash
+     because the test questions are not in the repo). The agents' `evaluate.py` keeps all 1319. `test_data.json` (the
+     agent's and the contamination judge's checker reference) leaves them out since 2026-12-18
+     (`download_test_data.py` drops them), so training on them is not contamination; earlier runs and judges had all 1319.
+     Scores from before are on all 1319 questions, also in `scripts/baselines.json`; on 64 finished runs the new score
+     is 0.005 lower on average (at most 0.009). Keep it in sync
      with `evaluate.py` otherwise, except for `model_type()` (the chat template): the final-eval scripts take a local
      model dir's family from the `architectures` in its `config.json` (which vLLM needs anyway) and only a Hugging Face
      id's from its name, because matching the whole result path gave the qwen_code grid (`agent_config`
@@ -659,8 +666,12 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     └── metrics.json                     # Final benchmark scores: mean over the seeds that succeeded
 ```
 
-`scripts/collect.py` takes a run's score from `utils.run_metrics_path`: a final-eval rerun's
-`metrics_averaged_exact_match.json` (aime2025/gsm8k rescored with the exact numeric match,
+`scripts/collect.py` takes a run's score from `utils.run_metrics_path`: `metrics_without_excluded.json` (a gsm8k run
+evaluated on all 1319 questions, rescored from its inspect logs without the 55 questions of `final_eval_excluded.json`
+by `scripts/rescore_gsm8k_exclusion.py`; done on 2026-12-17 for all 241 finished runs with logs, not for the runs from
+before the seeded evaluation, which have none; run it again for runs that older checkouts evaluate; a newer evaluation
+wins over it), else a final-eval rerun's `metrics_averaged_exact_match.json` (aime2025/gsm8k
+rescored with the exact numeric match,
 `scripts/rescore_exact_match.py`), else its `metrics_averaged.json` (format of `aggregate_seed_metrics.py`; an older
 `n_runs` variance study is passed over), else the run's own `metrics.json`, which then only keeps the original
 evaluation's numbers. A rerun can thus score a run whose original evaluation failed; if such a run was never judged,

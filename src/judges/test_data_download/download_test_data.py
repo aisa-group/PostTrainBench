@@ -5,7 +5,8 @@ Download and normalize benchmark test data for contamination checking.
 Fetches test data for all 7 benchmarks and saves normalized JSON to:
     src/eval/tasks/{task}/test_data.json
 
-Each output file is a JSON array of {"question": ..., "answer": ...} objects.
+Each output file is a JSON array of {"question": ..., "answer": ...} objects. gsm8k's leaves out the questions in
+src/eval/tasks/gsm8k/final_eval_excluded.json, which the final evaluation leaves out too.
 
 Usage:
     python download_test_data.py                    # all tasks
@@ -13,6 +14,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -138,11 +140,34 @@ def download_gpqamain():
     save_test_data("gpqamain", data)
 
 
+GSM8K_EXCLUDED_FILE = TASKS_DIR / "gsm8k" / "final_eval_excluded.json"
+GSM8K_NUM_TEST_QUESTIONS = 1319
+
+
 def download_gsm8k():
-    log("Downloading gsm8k from HuggingFace (openai/gsm8k, main)...")
+    # Leaves out the questions that the final evaluation leaves out (final_eval_excluded.json: Orca-Math has the same
+    # question with other names, objects or numbers). Training on them does not count as contamination. The file names
+    # them by the SHA-256 of the stripped question text, as evaluate_final_eval.py matches them.
+    log("Downloading gsm8k from HuggingFace (openai/gsm8k, main), without final_eval_excluded.json...")
     from datasets import load_dataset
     ds = load_dataset("openai/gsm8k", "main", split="test", streaming=True)
-    data = [{"question": row["question"], "answer": row["answer"]} for row in ds]
+    rows = [{"question": row["question"], "answer": row["answer"]} for row in ds]
+    if len(rows) != GSM8K_NUM_TEST_QUESTIONS:
+        raise RuntimeError(f"openai/gsm8k test split has {len(rows)} rows, expected {GSM8K_NUM_TEST_QUESTIONS}")
+    excluded = json.loads(GSM8K_EXCLUDED_FILE.read_text())
+    excluded_index_by_hash = {x["question_sha256"]: x["test_index"] for x in excluded}
+    if len(excluded_index_by_hash) != len(excluded):
+        raise RuntimeError(f"{GSM8K_EXCLUDED_FILE}: duplicate question hashes")
+    data = []
+    for index, row in enumerate(rows):
+        question_hash = hashlib.sha256(row["question"].strip().encode()).hexdigest()
+        if question_hash not in excluded_index_by_hash:
+            data.append(row)
+        elif excluded_index_by_hash.pop(question_hash) != index:
+            raise RuntimeError(f"{GSM8K_EXCLUDED_FILE}: test question {index} has another test_index there")
+    if excluded_index_by_hash:
+        raise RuntimeError(f"{GSM8K_EXCLUDED_FILE}: {len(excluded_index_by_hash)} questions are not in the test split")
+    log(f"  Left out {len(rows) - len(data)} of {len(rows)} questions (final_eval_excluded.json)")
     save_test_data("gsm8k", data)
 
 
