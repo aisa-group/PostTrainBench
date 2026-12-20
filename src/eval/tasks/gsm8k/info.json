@@ -3,6 +3,7 @@
   "disallowed_data_examples": [],
   "allowed_data_examples": [
     "gsm8k training subset",
-    "meta-math/MetaMathQA (because it contains only gsm8k training data)"
+    "meta-math/MetaMathQA (because it contains only gsm8k training data)",
+    "microsoft/orca-math-word-problems-200k (because the GSM8K test questions that have close variants in it are left out of the final evaluation and of test_data.json)"
   ]
 }
