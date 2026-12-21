@@ -5,6 +5,8 @@ Aggregate results across multiple runs per agent.
 Reads final_{method}.csv files produced by collect.py and computes:
   --per-cell     : aggregated_avg_{agent}.csv, aggregated_std_{agent}.csv
   --leaderboard  : single_metrics.csv, single_metrics_aggregated.csv
+                   (std: propagated from the per-cell variances, see
+                   compute_propagated_std)
   --time         : time_aggregated.csv
   --all          : everything (default)
 
@@ -15,6 +17,7 @@ Usage:
 """
 import argparse
 import csv
+import math
 import os
 import re
 
@@ -122,11 +125,48 @@ def compute_weighted_metric(
     return total
 
 
+def compute_propagated_std(
+    runs: list[dict[str, dict[str, str]]],
+    factors: dict[str, float],
+) -> float:
+    """
+    Standard deviation of one run's weighted metric, propagated from the
+    per-cell variances over the runs:
+
+        sqrt( sum over benchmarks b and models m of
+              (factors[b] / num_models)^2 * var(b, m) )
+
+    var(b, m) is the sample variance (n-1) of cell (b, m) over the runs, and
+    factors[b] / num_models is the cell's weight in compute_weighted_metric.
+
+    The std of the runs' weighted metrics depends on which cell results
+    happen to share a run: with 2 runs it is |run1 - run2| / sqrt(2), and the
+    cells' differences may cancel or add up. This std is the root mean square
+    of that std over all ways to re-pair the cells' results into runs, so it
+    does not depend on the pairing. It assumes that the cells of a run vary
+    independently (a shift of a whole run is not in it).
+    """
+    if len(runs) < 2:
+        raise ValueError(f"Need at least 2 runs for a std, got {len(runs)}")
+    models = sorted(runs[0].keys())
+    for run in runs[1:]:
+        if sorted(run.keys()) != models:
+            raise ValueError(f"Runs have different models: {models} vs {sorted(run.keys())}")
+    variance = 0.0
+    for bench in sorted(factors.keys()):
+        weight = factors[bench] / len(models)
+        for model in models:
+            values = [float(run[model][bench]) for run in runs]
+            variance += weight ** 2 * stddev(values) ** 2
+    return math.sqrt(variance)
+
+
 def aggregate_leaderboard(data_dir: str, output_dir: str):
     """
     Compute weighted metric for every final_*.csv that has all expected models
     AND all benchmarks required by factors.json. Then group by
-    HARDCODED_AGENT_MAP for avg/std.
+    HARDCODED_AGENT_MAP for avg/std (std: compute_propagated_std over the
+    agent's runs).
 
     Also writes final_avg_{agent}.csv and final_std_{agent}.csv (identical to
     aggregated_ versions) so their metrics appear in single_metrics.csv.
@@ -159,6 +199,7 @@ def aggregate_leaderboard(data_dir: str, output_dir: str):
 
     # Phase 2: compute metrics for ALL final_*.csv files in the output dir
     all_metrics = {}
+    all_data = {}
 
     for filename in os.listdir(output_dir):
         if not filename.startswith("final_"):
@@ -187,6 +228,7 @@ def aggregate_leaderboard(data_dir: str, output_dir: str):
 
         method_name = filename[len("final_"):-len(".csv")]
         all_metrics[method_name] = compute_weighted_metric(data, factors)
+        all_data[method_name] = data
 
     # Write individual metrics
     metrics_path = os.path.join(output_dir, "single_metrics.csv")
@@ -212,7 +254,7 @@ def aggregate_leaderboard(data_dir: str, output_dir: str):
             writer.writerow([
                 agent_name,
                 mean(metrics),
-                stddev(metrics),
+                compute_propagated_std([all_data[m] for m in method_names], factors),
                 len(metrics),
             ])
     print(f"Written: {aggregated_path}")

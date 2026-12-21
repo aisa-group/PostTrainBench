@@ -38,7 +38,9 @@ python scripts/collect.py
 #      aggregated_avg_{agent}.csv  — per-cell mean across runs (one per multi-run agent)
 #      aggregated_std_{agent}.csv  — per-cell sample stddev (n-1)
 #      single_metrics.csv          — weighted score per individual run
-#      single_metrics_aggregated.csv  — agent-level avg/std/n on the weighted metric
+#      single_metrics_aggregated.csv  — agent-level avg/std/n on the weighted metric; std = sqrt(sum over
+#                                       cells of weight^2 * per-cell variance), not the std of the runs' scores
+#                                       (compute_propagated_std; until 2026-12-21 the std of the runs' scores)
 #      time_aggregated.csv         — agent-level avg/std wall time
 python scripts/aggregate.py
 ```
