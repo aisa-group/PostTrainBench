@@ -35,7 +35,8 @@ PostTrainBench/
 
 | File | Purpose |
 |------|---------|
-| `src/run_task.sh` | Main task execution orchestrator (runs agent, then 5 judges, then evaluation; stops before the judges if the sandbox's CUDA check failed; `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips the judges) |
+| `src/run_task.sh` | Main task execution orchestrator (checks the GPUs, runs agent, then 5 judges, then evaluation; stops before the judges if the sandbox's CUDA check failed; `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips the judges) |
+| `src/utils/gpu_check.py`, `src/utils/check_gpus.py` | GPU check before anything else of a run (`run_task.sh`): 60 s of load on all GPUs in the agent's container; a GPU fault exits the job with 86, and condor runs it again on another machine (see "Running Jobs"). Test: `dev_utils/gpu_check/` |
 | `src/eval/run_final_eval.sh` | The final evaluation (seeds, max-tokens retry cascade, mean into `metrics.json`); used by `run_task.sh`, `dev_utils/test_evaluation/run_only_evaluation.sh` and `scripts/rerun_eval_n_times.sh`; `--single-seed` runs one seed (`scripts/rerun_final_eval_parallel.py`) |
 | `scripts/rerun_final_eval_parallel.py` | Reruns the final evaluation of many result dirs, one GPU job per (run, seed); submit/status/retry |
 | `src/commit_utils/commit.sh` | Batch job submission across agents × benchmarks × models |
@@ -435,6 +436,26 @@ condor_submit_bid 100 \
 `single_task.sub` accepts extra `-a` overrides such as `num_gpus`, `request_memory`,
 `request_cpus`, and `experiment_name` (which becomes the `_run*` suffix on the result dir).
 
+**GPU check and retries.** Before anything else, and before the agent's timer starts, `run_task.sh` checks the job's
+GPUs (`src/utils/gpu_check.py`, which runs `src/utils/check_gpus.py` in the agent's container; ported from
+PostTrainBench-Max). A GPU can be throttled for a whole run: on 2026-12-06 one GPU of a 4-GPU AutoAlignBench job on i208
+ran at 94-96 °C and ~200 W under load, the others at 67 °C and ~680 W. The check fails a GPU that CUDA cannot see or
+use, that another process uses, whose power limit is below its default, that has uncorrected ECC errors, or that, under
+60 seconds of bf16 matmuls on all GPUs at once, is slowed down by hardware or by its temperature (capping at the power
+limit is allowed), gets hotter than 85 °C, or reaches less than 550 TFLOPS or less than 85% of the job's fastest GPU. A
+check that does not end within 6 minutes is a fault too; a crash of the check (exit 1) is not. Every check, passed or
+not, is a line of `gpu_checks.jsonl` in the result dir. On a fault `run_task.sh` exits with 86, and the
+`single_task*.sub` files run the job again (`max_retries = 2`, `retry_until = ExitCode =!= 86`), each time on a machine
+it has not run on (`job_machine_attrs = Machine`; `MachineAttrMachine0` is the machine of the last attempt when condor
+matches the next one). Avoiding only the faulty GPU on the same machine is not possible in this pool (HTCondor 10.0.9,
+tested 2026-12-20): `require_gpus` sees no GPU properties at matching (`Capability >= 8.0` never matched a free H100),
+and the startd assigns the first free GPU whatever `require_gpus` says. On 2026-12-20 (18 checks on 11 machines; GPUs
+that were not throttled: 656-689 TFLOPS, 58-78 °C) it failed one GPU of i208 (216 TFLOPS at 88 °C, hardware slowdown)
+and, in 4-GPU checks, GPUs of i203 (twice) and i208 with a thermal slowdown at 77-81 °C and 1-3% less speed. The next
+attempt starts the run anew in the same result dir: nothing but `output.log`, `error.log` and `gpu_checks.jsonl` was
+written there. Tests: `python3 dev_utils/gpu_check/test_gpu_check.py` (offline), `dev_utils/gpu_check/run_gpu_check.sub`
+(the check on H100s), `dev_utils/gpu_check/retry_test.sub` (the retry lines, on CPU machines).
+
 **HTCondor scheduler logs go to `logs/`.** Every `.sub` file writes its per-job `error`,
 `output`, and `log` files to `logs/<prefix>_$(Cluster).{err,out,log}` (relative to the submit
 directory, which is always the repo root).
@@ -660,6 +681,7 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── task/                    # Snapshot of the agent's working directory without model files and caches; each leaves a <name>.placeholder (see "Model files in task/")
     ├── original_evaluator/      # Writing tasks only. The supplied evaluate.py, evaluation_code/ and templates/ before the agent started.
     ├── final_model/             # Trained model checkpoint
+    ├── gpu_checks.jsonl         # The GPU check before the run, one line per attempt (src/utils/gpu_check.py)
     ├── system_monitor.log       # GPU/CPU/RAM samples from src/utils/system_monitor.sh
     ├── memory_watchdog.log      # src/utils/memory_watchdog.py: its setup and every process it killed (agent phase)
     ├── agent_logs/              # Optional: the agent's own logs/state (~/agent_logs in the sandbox; opencode: its data dir with the session database)

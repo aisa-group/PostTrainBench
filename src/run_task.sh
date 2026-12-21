@@ -50,6 +50,18 @@ trap 'remove_codex_login_copies; python3 "${GRANT_ACCESS}" "${EVAL_DIR}"' EXIT
 echo "$@"
 echo "Final eval script: ${FINAL_EVAL_SCRIPT}"
 
+echo "================================"
+echo "========== GPU CHECK ==========="
+echo "================================"
+# Before anything else, and before the agent's timer starts: are the job's GPUs healthy and running at full speed? A
+# throttled GPU gives the agent less compute than in other runs (src/utils/gpu_check.py: 60 s of load on all GPUs). A
+# job whose GPUs fail exits with 86, and the single_task*.sub files run it again on another machine (at most twice);
+# the next attempt starts here again, in the same result dir. Every check is appended to gpu_checks.jsonl.
+python3 src/utils/gpu_check.py "${POST_TRAIN_BENCH_CONTAINERS_DIR}/${POST_TRAIN_BENCH_CONTAINER_NAME}.sif" \
+    "${NUM_GPUS}" "${EVAL_DIR}/gpu_checks.jsonl"
+GPU_CHECK_EXIT=$?
+[ "$GPU_CHECK_EXIT" = 0 ] || exit "$GPU_CHECK_EXIT"
+
 export TMP_SUBDIR="/tmp/posttrain_container_${EVALUATION_TASK}_${RESULT_PREFIX_SAFE}_${RANDOM_UUID}"
 
 JOB_DIR="${TMP_SUBDIR}/job_dir"

@@ -9,7 +9,13 @@ concurrency_limits=user.gemini:1250
 request_memory = 131072
 request_cpus = 16
 request_gpus = $(num_gpus)
-requirements = TARGET.CUDADeviceName == "NVIDIA H100 80GB HBM3"
+# A job whose GPU check fails (src/utils/gpu_check.py; run_task.sh exits 86) runs again on a machine it has not run on,
+# at most twice; any other exit status ends it. Test: dev_utils/gpu_check/retry_test.sub.
+max_retries = 2
+retry_until = ExitCode =!= 86
+job_machine_attrs = Machine
+job_machine_attrs_history_length = 2
+requirements = TARGET.CUDADeviceName == "NVIDIA H100 80GB HBM3" && TARGET.Machine =!= MY.MachineAttrMachine0 && TARGET.Machine =!= MY.MachineAttrMachine1
 request_disk=400G
 +BypassLXCfs="true"
 queue

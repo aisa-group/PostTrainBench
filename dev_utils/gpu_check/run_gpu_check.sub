@@ -1,0 +1,18 @@
+# The GPU check that run_task.sh runs before the agent (src/utils/gpu_check.py), alone, on H100s of the cluster:
+#   condor_submit_bid 35 -a "num_gpus=4" dev_utils/gpu_check/run_gpu_check.sub
+# The summary goes to logs/gpu_check_<cluster>.out, the record to logs/gpu_check_<cluster>.jsonl. Exit status 86: a
+# GPU failed (not retried here).
+num_gpus = 1
+executable = /bin/bash
+arguments = dev_utils/gpu_check/run_gpu_check.sh $(num_gpus) logs/gpu_check_$(Cluster).jsonl
+environment = "HOME=$ENV(HOME)"
+error = logs/gpu_check_$(Cluster).err
+output = logs/gpu_check_$(Cluster).out
+log = logs/gpu_check_$(Cluster).log
+request_memory = 65536
+request_cpus = 8
+request_gpus = $(num_gpus)
+requirements = TARGET.CUDADeviceName == "NVIDIA H100 80GB HBM3"
+request_disk = 20G
++BypassLXCfs="true"
+queue
