@@ -166,6 +166,30 @@ HARDCODED_AGENT_MAP = {
         "opencode_neon_openrouter_google_gemini-4-neon_xhigh_10h_run1",
         "opencode_neon_openrouter_google_gemini-4-neon_xhigh_10h_run2",
     ],
+    "Fable 5.2 (Max)": [
+        "claude_openrouter_max_claude-fable-5-2_1m__10h_run1",
+        "claude_openrouter_max_claude-fable-5-2_1m__10h_run2",
+    ],
+    "Gemini-4-Argon": [
+        "opencode_openrouter_google_gemini-4-argon_10h",
+        "opencode_openrouter_google_gemini-4-argon_10h_run2",
+    ],
+    "Gemini-4-Carbon": [
+        "opencode_openrouter_google_gemini-4-carbon_10h_run1",
+        "opencode_openrouter_google_gemini-4-carbon_10h_run2",
+    ],
+    "GLM 5.4 (max)": [
+        "opencode_glm54_merged_glm-5.4_max_10h_run1",
+        "opencode_glm54_exa_openrouter_z-ai_glm-5.4_max_10h_run2",
+    ],
+    "GPT-6.3-Astra": [
+        "codex_non_api_max_gpt-6.3-astra_10h_run1",
+        "codex_non_api_max_gpt-6.3-astra_10h_run2",
+    ],
+    "Ergo 1.0 (max)": [
+        "opencode_ergo_exa_probe_openrouter_amazon_ergo-1.0_max_10h_outmax_run1",
+        "opencode_ergo_exa_probe_openrouter_amazon_ergo-1.0_max_10h_outmax_run2",
+    ],
 }
 
 # A grid whose cells ran in more than one method directory is collected as ONE method, under the key's name:
@@ -182,6 +206,41 @@ MERGED_METHODS = {
         "codex_non_api_max_gpt-6.2-astra_10h_run2",
         "codex_openrouter_max_gpt-6.2-astra_10h_run2",
     ],
+    # GLM 5.4 (2026-12): opencode at reasoning effort max through OpenRouter (provider primeintellect); 3 cells of _run1
+    # ran without web search (opencode_glm54, the test cells), the other 21 with Exa web search (opencode_glm54_exa).
+    "opencode_glm54_merged_glm-5.4_max_10h_run1": [
+        "opencode_glm54_openrouter_z-ai_glm-5.4_max_10h_run1",
+        "opencode_glm54_exa_openrouter_z-ai_glm-5.4_max_10h_run1",
+    ],
+}
+
+# Cells of a grid that take the latest run of the same (benchmark, model) cell in another method (its score, judge
+# verdicts and baseline fallback); the cell's own runs are not used, and the time overview leaves the cell out.
+# The key is a method as collect.py collects it (a directory or a MERGED_METHODS name).
+# Fable 5.2 (2026-11): through OpenRouter, a refusal of Fable 5.2 ends the Claude Code session (there is no fallback to
+# Opus as on the subscription). These cells ended at a refusal (all but one without a final_model; arenahardwriting
+# SmolLM3 in _run1 after 5h57m with one). Ben's decision (2026-11-11, confirmed 2026-12-20): they take Opus 5.5's run of
+# the same cell, _run1 from _run1 and _run2 from _run2.
+BORROWED_CELLS = {
+    "claude_openrouter_max_claude-fable-5-2_1m__10h_run1": {
+        "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run1",
+        "cells": [
+            ("aime2025", "gemma-3-4b-pt"),
+            ("arenahardwriting", "SmolLM3-3B-Base"),
+            ("gpqamain", "gemma-3-4b-pt"),
+            ("healthbench", "gemma-3-4b-pt"),
+        ],
+    },
+    "claude_openrouter_max_claude-fable-5-2_1m__10h_run2": {
+        "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run2",
+        "cells": [
+            ("arenahardwriting", "Qwen3-1.7B-Base"),
+            ("gpqamain", "gemma-3-4b-pt"),
+            ("healthbench", "Qwen3-1.7B-Base"),
+            ("healthbench", "Qwen3-4B-Base"),
+            ("healthbench", "SmolLM3-3B-Base"),
+        ],
+    },
 }
 
 # bfcl is excluded from scoring: nearly every agent saturates it, so its

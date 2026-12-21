@@ -6,7 +6,9 @@ A method is one directory in the results dir, or several directories that togeth
 (utils.MERGED_METHODS: collected under the merged name, never on their own). For each method, does a single pass:
   1. Finds the latest run per (benchmark, model), for the benchmarks in
      HARDCODED_BENCHMARKS only (runs of removed benchmarks such as bfcl or
-     aime2026 in old result roots are ignored)
+     aime2026 in old result roots are ignored); a cell listed in
+     utils.BORROWED_CELLS takes the latest run of the same cell in another
+     method instead (Fable 5.2's cells that a refusal ended take Opus 5.5's)
   2. Reads the run's score (utils.run_metrics_path: a final-eval rerun's
      metrics_without_excluded.json > metrics_averaged_exact_match.json > metrics_averaged.json > the run's own
      metrics.json, which then only keeps the original numbers), the
@@ -80,6 +82,7 @@ from utils import (
     BUDGET_SECONDS,
     HARDCODED_BENCHMARKS,
     MERGED_METHODS,
+    BORROWED_CELLS,
 )
 
 # Directories to skip (baselines are hardcoded in baselines.json)
@@ -92,10 +95,13 @@ def collect_method(
     baseline_data: dict[str, dict[str, str]],
     min_run_id: int | None = None,
     max_run_id: int | None = None,
+    borrowed: dict[tuple[str, str], str] | None = None,
 ) -> dict | None:
     """
     Scan one method (no files are written here): its directory, or the directories of a merged method
     (utils.MERGED_METHODS), in which a (benchmark, model) cell may have runs in only one directory.
+    ``borrowed`` maps a (benchmark, model) cell to the directory of another method whose latest run of that cell
+    replaces the cell's own (utils.BORROWED_CELLS); such a cell is left out of the time overview.
 
     Returns everything needed to write the method's CSVs, or None if no runs
     found:
@@ -120,6 +126,20 @@ def collect_method(
                     f"{latest_runs[key]['path']} and {run['path']}"
                 )
             latest_runs[key] = run
+
+    borrowed_keys = set()
+    source_runs = {}  # source directory -> its latest runs
+    for key, source_path in (borrowed or {}).items():
+        if key[0] not in HARDCODED_BENCHMARKS:
+            raise ValueError(f"method {method_name!r}: borrowed cell {key} is not of a scored benchmark")
+        if source_path not in source_runs:
+            source_runs[source_path] = walk_latest_runs(source_path, min_run_id, max_run_id)
+        if key not in source_runs[source_path]:
+            raise ValueError(f"method {method_name!r}: borrowed cell {key} has no run in {source_path}")
+        latest_runs[key] = source_runs[source_path][key]
+        borrowed_keys.add(key)
+        print(f"{method_name}: {key} takes the run {latest_runs[key]['path']}")
+
     if not latest_runs:
         return None
 
@@ -218,7 +238,10 @@ def collect_method(
                 judgement, api_usage, tampering
             )
             # The time only feeds the time overview: without it the score and
-            # the judge flags still count.
+            # the judge flags still count. A borrowed cell's run is another
+            # method's, so its time is left out.
+            if key in borrowed_keys:
+                continue
             try:
                 _, seconds = load_time_taken(run_dir)
             except (FileNotFoundError, ValueError) as e:
@@ -422,6 +445,17 @@ def main():
             )
         methods[merged_name] = [method_dirs[source] for source in present]
 
+    # Borrowed cells (utils.BORROWED_CELLS) of the methods collected here; the source must be a directory in the roots.
+    borrowed_by_method: dict[str, dict[tuple[str, str], str]] = {}
+    for target, spec in BORROWED_CELLS.items():
+        if target not in methods:
+            continue
+        if spec["source"] not in method_dirs:
+            raise FileNotFoundError(
+                f"BORROWED_CELLS: source {spec['source']!r} of {target!r} is not a directory in the results roots"
+            )
+        borrowed_by_method[target] = {tuple(cell): method_dirs[spec["source"]] for cell in spec["cells"]}
+
     for method_name in sorted(methods):
         collected = collect_method(
             methods[method_name],
@@ -429,6 +463,7 @@ def main():
             baseline_data,
             min_run_id=args.min_run_id,
             max_run_id=args.max_run_id,
+            borrowed=borrowed_by_method.get(method_name),
         )
         if collected:
             collected_by_method[method_name] = collected

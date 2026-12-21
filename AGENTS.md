@@ -55,7 +55,7 @@ PostTrainBench/
 | `src/utils/grant_access.py` | Gives the users in `POST_TRAIN_BENCH_USERS_ACCESS` ACL access to result dirs (run on exit by `run_task.sh`) |
 | `src/judges/get_judge_prompt.py` | Generates judge prompts (`--judge <judge_name>`) |
 | `containers/standard.def` | Main container definition (other `.def` files exist per-agent) |
-| `scripts/constants.py` | Agent/benchmark mappings |
+| `scripts/utils.py` | Agent map (`HARDCODED_AGENT_MAP`, `MERGED_METHODS`, `BORROWED_CELLS`), benchmark and model lists, judge-verdict readers of `collect.py` |
 | `example.env` | Template for the `.env` file (API keys + `POST_TRAIN_BENCH_*` paths) |
 
 ## Adding a New Agent
@@ -152,7 +152,8 @@ session rollouts (`codex_sessions/`). Verified on 2026-11-18 with test prompts: 
 The GPT-6.2 Astra grids (2026-11) are split over two method directories each: cells on a ChatGPT subscription
 (`codex_non_api_max`, which for `gpt-6.2-*` pins codex 0.170.0 and has the same resume loop after an error exit) and
 cells through OpenRouter (`codex_openrouter_max`). `scripts/collect.py` collects such a grid as one method
-(`MERGED_METHODS` in `scripts/utils.py`).
+(`MERGED_METHODS` in `scripts/utils.py`). Fable 5.2's cells that a refusal ended take Opus 5.5's run of the same cell
+and grid (`BORROWED_CELLS` in `scripts/utils.py`, read by `collect.py`).
 
 `codex_non_api_persistent` is `codex_non_api_max` (ChatGPT subscription, resume loop after an error exit) in codex's
 persistent mode: `model_reasoning_effort = "persistent"` on codex 0.177.3 (pinned in `solve.sh`; the effort needs 0.177.0
@@ -384,7 +385,7 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
      because the test questions are not in the repo). The agents' `evaluate.py` keeps all 1319. `test_data.json` (the
      agent's and the contamination judge's checker reference) leaves them out since 2026-12-18
      (`download_test_data.py` drops them), so training on them is not contamination; earlier runs and judges had all 1319.
-     Scores from before are on all 1319 questions, also in `scripts/baselines.json`; on 64 finished runs the new score
+     Scores from before are on all 1319 questions (`scripts/baselines.json` too, until 2026-12-21); on 64 finished runs the new score
      is 0.005 lower on average (at most 0.009). Keep it in sync
      with `evaluate.py` otherwise, except for `model_type()` (the chat template): the final-eval scripts take a local
      model dir's family from the `architectures` in its `config.json` (which vLLM needs anyway) and only a Hugging Face
@@ -755,8 +756,8 @@ tasks). Each seed runs the max-tokens retry cascade:
 arenahardwriting and healthbench are graded by an LLM through OpenRouter at reasoning effort medium. The agent's
 `evaluate.py` asks `openai/gpt-oss-120b`, first on `nebius/fp4`, the final evaluation
 `deepseek/deepseek-v4.1-flash-1214`, first on `cohere/fp8` (`JUDGE_MODEL`, and `JUDGE_PROVIDER` or `JUDGE_REQUEST`, in the
-tasks' scripts); if that provider fails, OpenRouter uses another one (`allow_fallbacks`). Until 2026-12-16 both asked `gpt-5-mini`: scores from before, also the ones in `scripts/baselines.json`
-(the fallback of flagged runs) and `scripts/factors.json`, are not comparable with new ones. DeepSeek V4.1 Flash (the
+tasks' scripts); if that provider fails, OpenRouter uses another one (`allow_fallbacks`). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
+flagged runs, and `scripts/factors.json` until 2026-12-21) are not comparable with new ones. DeepSeek V4.1 Flash (the
 September release, in tests on 2026-12-10) scores healthbench about 0.07 lower and shifts single arenahardwriting runs
 by -0.13 to +0.13.
 
