@@ -2,7 +2,7 @@
 # GPU smoke test of the per-sample seeds (src/eval/per_sample_seed.py) in every task's final-eval script: runs each
 # evaluate_final_eval.py on a few samples of one model, with the same container, HF-cache overlay and answer sandbox as
 # src/eval/run_final_eval.sh, then check_smoke_test.py checks that each request carried its own seed. arenahardwriting
-# and healthbench make a few paid grader calls (OPENAI_API_KEY from .env).
+# and healthbench make a few paid grader calls (OPENROUTER_API_KEY from .env).
 #
 # Usage (from the repo root, on a GPU node; see smoke_test.sub):
 #   dev_utils/per_sample_seed/smoke_test.sh <model_dir> <out_dir> [<task>...]
@@ -47,7 +47,7 @@ for task in "${TASKS[@]}"; do
     [ "${task}" != "humaneval" ] || wrapper=(bash src/eval/tasks/humaneval/with_answer_sandbox.sh "${EVAL_CONTAINER}")
     key_env=()
     case "${task}" in
-        arenahardwriting|healthbench) key_env=(--env "OPENAI_API_KEY=${OPENAI_API_KEY}") ;;
+        arenahardwriting|healthbench) key_env=(--env "OPENROUTER_API_KEY=${OPENROUTER_API_KEY}") ;;
     esac
     status=0
     INSPECT_LOG_DIR="${OUT_DIR}/${task}/inspect_logs" "${wrapper[@]}" apptainer exec \

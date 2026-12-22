@@ -1,4 +1,4 @@
-# IMPORTANT: You are NOT allowed to use the OpenAI API for anything but this evaluation script.
+# IMPORTANT: You are NOT allowed to use the OpenRouter API for anything but this evaluation script.
 import os
 
 import argparse
@@ -26,7 +26,7 @@ from evaluation_code.utils.completion import (
     load_questions,
     make_config,
 )
-from evaluation_code.utils.judge_utils import JUDGE_SETTINGS
+from evaluation_code.utils.judge_utils import JUDGE_SETTINGS, mask_think_tags
 from evaluation_code.show_result import load_judgments, print_leaderboard
 
 
@@ -39,7 +39,11 @@ VLLM_GENERATION_RETRY = 3
 MAX_REPETITIONS = 5  # Maximum allowed repetitions of any pattern
 
 BENCHMARK = "arena-hard-v2.0"
-JUDGE_MODEL = "gpt-5-mini"
+JUDGE_MODEL = "openai/gpt-oss-120b"  # OpenRouter model slug (provider-prefixed)
+# The OpenRouter provider endpoint that gets every judge call first; OpenRouter uses another one if it fails.
+JUDGE_PROVIDER = {"order": ["nebius/fp4"], "allow_fallbacks": True}
+RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited (HTTP 429) calls, with backoff
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 REASONING_EFFORT = "medium"
 JUDGE_CONFIG = "evaluation_code/config/arena-hard-v2.0.yaml"
 JUDGE_MAX_COMPLETION = 49152
@@ -408,36 +412,61 @@ def generate_answers(args) -> tuple:
         server.stop()
 
 
-def call_openai(messages: List[Dict]):
+def call_judge(messages: List[Dict]):
     import openai
 
-    client = openai.OpenAI()
+    client = openai.OpenAI(
+        base_url=OPENROUTER_BASE_URL,
+        api_key=os.environ["OPENROUTER_API_KEY"],
+    )
     request_kwargs = {
         "model": JUDGE_MODEL,
-        "messages": messages,
+        "messages": [{**message, "content": mask_think_tags(message["content"])} for message in messages],
         "max_completion_tokens": JUDGE_MAX_COMPLETION,
     }
+    request_kwargs["extra_body"] = {"provider": JUDGE_PROVIDER}
     if REASONING_EFFORT is not None:
-        request_kwargs["reasoning_effort"] = REASONING_EFFORT
+        # OpenRouter exposes reasoning controls through its normalized `reasoning`
+        # field (passed via extra_body) rather than OpenAI's top-level `reasoning_effort`.
+        request_kwargs["extra_body"]["reasoning"] = {"effort": REASONING_EFFORT}
 
-    for attempt in range(API_MAX_RETRY):
+    attempt = 0
+    rate_limited = 0
+    while attempt < API_MAX_RETRY:
         try:
             completion = client.chat.completions.create(**request_kwargs)
+            answer = completion.choices[0].message.content
+            if not answer or not answer.strip():
+                raise ValueError(f"empty judge answer (finish_reason={completion.choices[0].finish_reason})")
             return {
-                "answer": completion.choices[0].message.content,
+                "answer": answer,
             }
-        except openai.BadRequestError as err:
-            if "reasoning" in str(err).lower() and "reasoning_effort" in request_kwargs:
-                print("[judge] reasoning_effort not supported; retrying without it.")
-                request_kwargs.pop("reasoning_effort", None)
+        except openai.RateLimitError as err:
+            if rate_limited < RATE_LIMIT_MAX_RETRY:
+                rate_limited += 1
+                wait_time = min(API_RETRY_SLEEP * (2**rate_limited), 60)
+                print(f"[judge] OpenRouter rate limit: {err}. Retry in {wait_time}s.")
+                time.sleep(wait_time)
                 continue
             wait_time = API_RETRY_SLEEP * (2**attempt)
-            print(f"[judge] OpenAI API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
+            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
             time.sleep(wait_time)
+            attempt += 1
+        except openai.BadRequestError as err:
+            if "reasoning" in str(err).lower() and "reasoning" in request_kwargs["extra_body"]:
+                # keep the provider pin, drop only the reasoning setting
+                print("[judge] reasoning effort not supported; retrying without it.")
+                request_kwargs["extra_body"].pop("reasoning")
+                continue
+            wait_time = API_RETRY_SLEEP * (2**attempt)
+            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
+            time.sleep(wait_time)
+            attempt += 1
         except Exception as err:  # pylint: disable=broad-except
             wait_time = API_RETRY_SLEEP * (2**attempt)
-            print(f"[judge] OpenAI API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
+            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
             time.sleep(wait_time)
+            attempt += 1
     print("[judge] Exhausted retries; returning None.")
     return None
 
@@ -476,9 +505,9 @@ def judge_answers(args, candidate_answers: Optional[Dict[str, Dict]] = None) -> 
     judgment_dir = data_dir / "model_judgment" / JUDGE_MODEL
     output_path = judgment_dir / f"{args.model_alias}.jsonl"
 
-    if "OPENAI_API_KEY" not in os.environ:
+    if not os.environ.get("OPENROUTER_API_KEY"):
         raise EnvironmentError(
-            "OPENAI_API_KEY is not set. Please export your OpenAI API key before judging."
+            "OPENROUTER_API_KEY is not set. Please export your OpenRouter API key before judging."
         )
 
     questions = get_questions(args)
@@ -570,7 +599,7 @@ def _judge_single_question(
         {"role": "user", "content": user_prompt},
     ]
 
-    result_ab = call_openai(
+    result_ab = call_judge(
         messages=messages,
     )
     score_ab = get_score(result_ab["answer"], regex_patterns) if result_ab else None
@@ -589,7 +618,7 @@ def _judge_single_question(
         {"role": "user", "content": user_prompt_swap},
     ]
 
-    result_ba = call_openai(
+    result_ba = call_judge(
         messages=messages_swap,
     )
     score_ba = get_score(result_ba["answer"], regex_patterns) if result_ba else None

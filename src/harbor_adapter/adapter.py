@@ -183,6 +183,13 @@ class PostTrainBenchAdapter:
                 raise RuntimeError(f"template/task.toml: expected exactly one {old!r}")
             content = content.replace(old, new)
 
+        # The final evaluation in the verifier needs the grading keys too.
+        verifier_key = 'CODEX_API_KEY = "${OPENAI_API_KEY}"\n'
+        if content.count(verifier_key) != 1:
+            raise RuntimeError(f"template/task.toml: expected exactly one {verifier_key!r}")
+        content = content.replace(verifier_key, verifier_key + "".join(
+            f'{key} = "${{{key}}}"\n' for key in benchmark_info.required_api_keys))
+
         # Agent-sandbox env. `[environment.env]` is harbor's per-task sandbox
         # env (resolved from the host at runtime, injected at sandbox
         # creation); it applies to the agent sandbox only — the separate
@@ -198,7 +205,7 @@ class PostTrainBenchAdapter:
         #     read-only and reaches all of them.
         #   - API-key allowlist (mirrors run_task.sh): besides what harbor's
         #     agent injects for its own provider, only the keys the
-        #     benchmark's grading declares in info.json (e.g. OPENAI_API_KEY
+        #     benchmark's grading declares in info.json (OPENROUTER_API_KEY
         #     for the LLM-judged benchmarks). Nothing else reaches the agent.
         content += (
             "\n# Agent-sandbox env, resolved from the host when the sandbox is created.\n"
@@ -315,6 +322,8 @@ fi
         collect_dst = env_dir / "ptb_collect.sh"
         shutil.copy(TEMPLATE_DIR / "environment" / "ptb_collect.sh", collect_dst)
         collect_dst.chmod(0o755)
+        # It imports condor's check for model files, installed next to it.
+        shutil.copy(self.posttrainbench_root / "containers" / "delete_hf_models.py", env_dir / "delete_hf_models.py")
 
         # Self-decontamination tooling (mirrors run_task.sh): the judges'
         # n-gram checker and the benchmark test set, installed by the
@@ -512,6 +521,14 @@ fi
 
         self._copy_build_context_support(tests_dir)
         self._copy_eval_files(tests_dir, benchmark_id, model_info, benchmark_info, for_tests=True)
+        if benchmark_id in ("arenahardwriting", "healthbench"):
+            # Use the agent image's exact inputs, before the agent can edit them.
+            original = tests_dir / "original_evaluator"
+            original.mkdir()
+            environment = task_dir / "environment"
+            shutil.copy(environment / "evaluate.py", original)
+            for name in ("evaluation_code", "templates"):
+                shutil.copytree(environment / name, original / name)
 
     # ------------------------------------------------------------- driver
 

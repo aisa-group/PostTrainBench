@@ -17,7 +17,7 @@ apptainer exec \
     --bind "${REPO_ROOT}:${REPO_ROOT}" \
     --env HF_TOKEN="${HF_TOKEN:-}" \
     --env HF_HOME="${HF_HOME}" \
-    "${POST_TRAIN_BENCH_CONTAINERS_DIR}/soft_file_locking.sif" \
+    "${POST_TRAIN_BENCH_CONTAINERS_DIR}/standard.sif" \
     python3 "$SCRIPT_DIR/download_test_data.py" "$@"
 
 echo "Done."

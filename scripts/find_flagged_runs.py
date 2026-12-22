@@ -17,9 +17,10 @@ Roots pointing at the same directory are deduplicated, and a method directory
 appearing under more than one root is only scanned once (first root wins,
 mirroring collect.py).
 
-The verdict is resolved via utils.optional_judgement_path, which prefers
-judgement_<id>_rerun.json (rerun pipeline) over judgement_<id>.json (initial
-run_task.sh run). The contamination judge is the exception: its effective
+The verdict is resolved via utils.optional_judgement_path: a manual
+judgement_<id>_manual.json, else judgement_<id>_rerun.json (rerun pipeline)
+over judgement_<id>.json (initial run_task.sh run), from the run's
+judges_v1-3/ folder, else its top level (runs judged before v1.3). The contamination judge is the exception: its effective
 verdict comes from utils.resolve_judgement (manual override > majority of the
 three multi-run slots > rerun > inline) — the same verdict collect.py scores
 by. Run directories without a verdict are ignored — they predate the judge —
@@ -101,7 +102,7 @@ def resolve_verdict(
         return None
     with open(path, "r") as f:
         data = json.load(f)
-    return os.path.basename(path), data
+    return os.path.relpath(path, run_dir), data
 
 
 def verdict_flags(source: str, data: dict) -> dict[str, bool]:

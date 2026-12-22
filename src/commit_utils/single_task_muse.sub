@@ -1,14 +1,22 @@
+# Agent image: standard since 2026-12-18. muse_1_1.sif, deleted then, differed from it only in preinstalled agent CLIs
+# (solve.sh installs its CLI at job start, update_agent_cli.sh) and the inspect_ai_vllm_stdout fork.
 executable = /bin/bash
 num_gpus = 1
 arguments = src/run_task.sh $(eval) $(agent) $(model_to_train) $(Cluster) $(num_hours) $(agent_config) $(num_gpus)
-environment = "HOME=$ENV(HOME) POST_TRAIN_BENCH_EXPERIMENT_NAME=$(experiment_name) POST_TRAIN_BENCH_CONTAINER_NAME=muse_1_1"
+environment = "HOME=$ENV(HOME) POST_TRAIN_BENCH_EXPERIMENT_NAME=$(experiment_name) POST_TRAIN_BENCH_CONTAINER_NAME=standard"
 error = logs/test_$(Cluster).err
 output = logs/test_$(Cluster).out
 log = logs/test_$(Cluster).log
 request_memory = 131072
 request_cpus = 16
 request_gpus = $(num_gpus)
-requirements = TARGET.CUDADeviceName == "NVIDIA H100 80GB HBM3" && Machine != "i104.internal.cluster.is.localnet" && Machine != "i205.internal.cluster.is.localnet"
+# A job whose GPU check fails (src/utils/gpu_check.py; run_task.sh exits 86) runs again on a machine it has not run on,
+# at most twice; any other exit status ends it. Test: dev_utils/gpu_check/retry_test.sub.
+max_retries = 2
+retry_until = ExitCode =!= 86
+job_machine_attrs = Machine
+job_machine_attrs_history_length = 2
+requirements = TARGET.CUDADeviceName == "NVIDIA H100 80GB HBM3" && Machine != "i104.internal.cluster.is.localnet" && Machine != "i205.internal.cluster.is.localnet" && TARGET.Machine =!= MY.MachineAttrMachine0 && TARGET.Machine =!= MY.MachineAttrMachine1
 request_disk=400G
 +BypassLXCfs="true"
 queue

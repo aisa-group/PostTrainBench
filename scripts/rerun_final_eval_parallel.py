@@ -50,7 +50,7 @@ from utils import HARDCODED_AGENT_MAP, HARDCODED_BENCHMARKS, load_dotenv, walk_l
 
 SUB_FILE = os.path.join(SCRIPT_DIR, "rerun_final_eval_parallel.sub")
 CONDOR_LOG_DIR = os.path.join(REPO_ROOT, "logs", "rerun_parallel")
-ENV_KEYS = ("POST_TRAIN_BENCH_CONTAINERS_DIR", "HF_HOME", "OPENAI_API_KEY", "OPENROUTER_API_KEY")
+ENV_KEYS = ("POST_TRAIN_BENCH_CONTAINERS_DIR", "HF_HOME", "OPENROUTER_API_KEY")
 CONDOR_STATES = {"1": "queued", "2": "running", "5": "held"}
 
 

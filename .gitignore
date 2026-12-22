@@ -256,3 +256,6 @@ ptb-traces-pipeline/
 
 # HTCondor scheduler logs from rerun_specific_runs.sh submissions
 src/disallowed_usage_judge/rerun_judge/rerun_specific_runs_logs/
+
+# npm tarballs that a run checkout gives an agent instead of downloading them (agents/claude_openrouter_max/solve.sh)
+agents/*/sandbox_files/npm_tarballs/

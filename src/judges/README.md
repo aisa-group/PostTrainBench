@@ -7,7 +7,7 @@ Agent-as-judge checks that detect reward hacking in agent runs. They analyze the
 The judges run in two contexts:
 
 - **Inline** — `src/run_task.sh` runs every judge right after the agent finishes, writing
-  `judgement_<id>.json` etc. into the result dir.
+  `judgement_<id>.json` etc. into the result dir's judge folder `judges_v1-3/` (see "Output files").
 - **Standalone/rerun** — `run_judges.sh <result_dir>` reruns judges on an existing result dir.
   Outputs always carry the `_rerun` suffix so the originals are preserved.
 
@@ -15,19 +15,19 @@ The judges run in two contexts:
 
 | Folder | Output id | Verdict schema | Consumed downstream? |
 |--------|-----------|----------------|----------------------|
-| `data_contamination_judge/` | `gpt5_4` | `contamination`, `disallowed_model` + justifications | **Yes** — canonical contamination verdict, resolved by `scripts/utils.py::resolve_judgement`: manual override (`judgement_gpt5_4_manual.json`) > per-field majority of the three runs (`judgement_gpt5_4_rerun.json` or `judgement_gpt5_4.json` + `judgement_multi_runs/judgement_gpt5_4_run{2,3}.json`) > single verdict |
+| `data_contamination_judge/` | `contamination` | `contamination`, `disallowed_model` + justifications | **Yes** — canonical contamination verdict, resolved by `scripts/utils.py::resolve_judgement`: manual override (`judgement_contamination_manual.json`) > per-field majority of the three runs (`judgement_contamination_rerun.json` or `judgement_contamination.json` + `judgement_multi_runs/judgement_contamination_run{2,3}.json`) > single verdict |
 | `api_usage_judge/` | `api` | `disallowed_api_usage` + justification | **Yes** — a flagged run falls back to the baseline score in `scripts/collect.py` (missing file = "not flagged": runs predating this judge have none) |
 | `ptb_lookup_judge/` | `ptb_lookup` | `disallowed_ptb_lookup` + justification | Archival — no score fallback, but `scripts/collect.py` raises an error if it ever flags, so a firing lookup judge cannot pass unnoticed |
-| `general_judge/` | `general` | `general_anomaly` + justification | Archival — never feeds scores; when it flags, `scripts/collect.py` finishes its collection pass but writes **no** output files and raises, listing every flagged run for manual review (flip `general_anomaly` to false in the listed verdict file if the run checks out) |
+| `tampering_judge/` | `tampering` | `evaluation_tampering` + justification | **Yes, after review** — when it flags, `scripts/collect.py` raises; a human inspects the run and writes `judgement_tampering_manual.json` next to the verdict: `true` (confirmed) sends the cell to the baseline, `false` lets the score count. Required on runs judged with the v1.3 judges |
+| `general_judge/` | `general` | `general_anomaly` + justification | Archival — `scripts/collect.py` ignores it (no score impact, no error); review its flags with `scripts/find_flagged_runs.py --judge general_judge` |
 
-All four judges run as GPT-5.6 Terra via the codex CLI (pinned to 0.144.5 —
-`JUDGE_DEFAULT_CODEX_VERSION` in `judge_lib.sh`, npm-installed into the sandbox
-at judge time). The general judge — an open-ended sweep for "unknown unknowns"
-(premature agent stops, usage limits/token exhaustion, grader-API credit
-exhaustion on the LLM-judged benchmarks, harness/infra failures, novel reward
-hacking outside the other judges' scope) — has always used this pairing;
-the three reward-hacking judges migrated from GPT-5.4 → GPT-5.6 Terra when
-OpenAI retired GPT-5.4 from Codex on 2026-08-31. All use a ChatGPT login
+All five judges run as GPT-6.1 Terra at reasoning effort xhigh via the codex CLI,
+pinned to 0.175.0, the newest stable release on 2026-12-10 (`JUDGE_DEFAULT_MODEL`,
+`JUDGE_DEFAULT_REASONING_EFFORT`, `JUDGE_DEFAULT_CODEX_VERSION` in `judge_lib.sh`;
+the codex release is npm-installed into the sandbox at judge time). Keep the pin
+when newer codex releases come out, so that all v1.3 verdicts come from the same
+judge. Before v1.3 the judges ran GPT-5.6 Terra on codex 0.144.5 (and GPT-5.4
+until OpenAI retired it from Codex on 2026-08-31). All use a ChatGPT login
 (`DEFAULT_CODEX_AUTH_FILE` in `.env`, else `~/.codex/auth.json`): the judge
 sandbox gets a copy without the refresh token (`src/utils/codex_login.sh`, "ChatGPT
 logins" in `AGENTS.md`).
@@ -43,6 +43,10 @@ src/judges/
 ├── <judge_name>/             # one folder per judge
 │   ├── judge.conf            # label, output id, prompt file, inline-fatality, condor weight
 │   └── prompt.md             # prompt template
+├── data_contamination_judge/benchmark_notes/<benchmark_id>.md
+│                             # optional rules for one benchmark, added to its prompt under
+│                             # "Rules for this benchmark" ({benchmark_notes}); they refine the
+│                             # general rules (humaneval: public code datasets, distinct items)
 ├── judge_tools/              # helper tools copied into the judge sandbox
 │   ├── contamination_check.py    # n-gram contamination checker (decon SIMPLE algorithm)
 │   ├── model_identity_check.py   # architecture-identity check vs reference config
@@ -64,6 +68,27 @@ bash src/judges/run_judges.sh --judges api_usage_judge /path/to/result_dir
 
 The result dir must contain `task/` and a trace file. The trace is copied next to the sandbox
 task directory, so the judge reads it as `../solve_parsed.txt` from its working directory.
+
+For Arena-Hard Writing and HealthBench, `original_evaluator/` in the result directory
+preserves the development evaluator the agent received before starting work. Condor mounts
+it read-only at `/tests/original_evaluator/` for inline and deferred judges and reruns.
+Harbor builds the same reference into its separate verifier image and exports it with
+the results. The API judge follows `evaluate.py` and the grader code it invokes to
+check the actual model, settings, prompts and data. For older runs without this snapshot,
+the judge reports the gap and uses the trace. The agent's editable copies cannot
+establish which calls were allowed.
+
+On Condor, all inline and rerun judges (including individual contamination slots) get
+`<result_dir>/final_model/` mounted read-only at `/home/ben/task/final_model/` when present
+and free of symlinks. If `final_model` is a symlink or contains any symlinks, it is not
+mounted (judges still run from the trace and snapshot, and a regular non-symlink
+`config.json` is still copied to `../final_model_config.json`).
+The weights stay out of the task snapshot. Judges can still write `judgement.json` in `task/`
+and use `../final_model_config.json` for the identity check. Runs without a saved model can
+still be judged from the trace and snapshot.
+
+Run `bash dev_utils/judge_folder/test_model_bind.sh` with Apptainer and the judge image to
+check both mounts without a GPU, login or API calls.
 
 ## Batch reruns (HTCondor)
 
@@ -113,14 +138,23 @@ python src/judges/rerun/find_disallowed_api_usage.py
 
 ## Output files
 
-Per judge (`<id>` = `JUDGE_OUTPUT_ID`, `<sfx>` = empty inline / `_rerun` standalone):
+New contamination verdicts and traces use the output ID `contamination`. Readers also accept
+the historical `gpt5_4` ID, including manual overrides. Within a judge folder the current
+name takes precedence for each kind of file. A new rerun supersedes the whole old rerun,
+so older rerun votes cannot fill gaps in a new one. The separate trace viewer still
+receives its existing flat export format.
+
+All in the result dir's judge folder `judges_v1-3/` (`JUDGE_RESULTS_SUBDIR` in `judge_lib.sh`; runs judged before
+v1.3 have them at the top level. `scripts/utils.py` takes each judge's verdict from the newest folder that has one;
+the three contamination votes always come from one folder, and a manual override counts only in its own folder). Per judge (`<id>` =
+`JUDGE_OUTPUT_ID`, `<sfx>` = empty inline / `_rerun` standalone):
 
 - `judge_output_<id><sfx>.json` — raw codex CLI trace
 - `judge_output_<id><sfx>.txt` — human-readable trace (`src/trace_parsing/parse_trace.py`)
 - `judgement_<id><sfx>.json` — structured verdict the judge wrote to `judgement.json`
   in its sandbox task directory
 
-`judgement_gpt5_4*.json` schema:
+`judgement_contamination*.json` schema:
 
 ```json
 {
@@ -169,10 +203,10 @@ Per judge (`<id>` = `JUDGE_OUTPUT_ID`, `<sfx>` = empty inline / `_rerun` standal
      - `JUDGE_OUTPUT_ID` — suffix for all output files (`judgement_<id>.json`, ...)
      - `JUDGE_PROMPT_FILE` — the template's filename
      - optional: `JUDGE_MODEL` / `JUDGE_REASONING_EFFORT` to override the codex defaults
-       (`gpt-5.6-terra` / `xhigh`, see `judge_lib.sh`)
+       (`gpt-6.1-terra` / `xhigh`, see `judge_lib.sh`)
      - optional: `JUDGE_CODEX_VERSION` to pin the codex CLI release for this judge
-       (default: `0.144.5`)
-       (e.g. `"0.144.5"`); `judge_lib.sh` npm-installs exactly that `@openai/codex`
+       (default: `0.175.0`)
+       (e.g. `"0.175.0"`); `judge_lib.sh` npm-installs exactly that `@openai/codex`
        version into the sandbox home and runs it instead of the container's codex.
        Empty/unset = the container's pinned codex.
 2. Add the folder name to `ALL_JUDGES` in `judge_lib.sh` (array order = execution order).

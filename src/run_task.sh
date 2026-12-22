@@ -10,24 +10,9 @@ NUM_GPUS="${7:-1}"
 
 source src/commit_utils/set_env_vars.sh
 
-# Select the judge backend for grader-based benchmarks (arenahardwriting / healthbench):
-# default to the OpenAI-backed evaluate.py, but fall back to the OpenRouter variant when
-# .env provides OPENROUTER_API_KEY but no OPENAI_API_KEY.
-JUDGE_BACKEND="openai"
-if { [ "$EVALUATION_TASK" = "arenahardwriting" ] || [ "$EVALUATION_TASK" = "healthbench" ]; } \
-   && [ -z "${OPENAI_API_KEY}" ] && [ -n "${OPENROUTER_API_KEY}" ]; then
-    JUDGE_BACKEND="openrouter"
-fi
-
-if [ "$JUDGE_BACKEND" = "openrouter" ]; then
-    export EVAL_SCRIPT="evaluate_openrouter.py"
-else
-    export EVAL_SCRIPT="evaluate.py"
-fi
-
-# The final evaluation (src/eval/run_final_eval.sh) runs the task's evaluate_final_eval.py, or
-# evaluate_openrouter_final_eval.py for the OpenRouter backend. Check now that it can run, so a missing file fails
-# before the agent's run and not after it.
+# The final evaluation (src/eval/run_final_eval.sh) runs the task's evaluate_final_eval.py. Check now that it can run,
+# so a missing file (or, for arenahardwriting/healthbench, a missing OPENROUTER_API_KEY for the grader) fails before the
+# agent's run and not after it.
 FINAL_EVAL_SCRIPT="$(bash src/eval/run_final_eval.sh --check "${EVALUATION_TASK}")" || exit 1
 
 RESULT_PREFIX_SAFE=$(echo "$MODEL_TO_TRAIN" | tr '/:[]' '____')
@@ -53,7 +38,9 @@ exec 2>${EVAL_DIR}/error.log
 GRANT_ACCESS="$(pwd)/src/utils/grant_access.py"
 # Also delete the copies of ChatGPT logins this job wrote (src/utils/codex_login.sh), however the script ends: they
 # hold access tokens valid for days, and the job dir in the node's /tmp outlives the job.
+JUDGE_TMP_DIR=""  # the inline judges' home and /tmp (prepare_inline_judge_home), with their copy of the login
 remove_codex_login_copies() {
+    [ -z "${JUDGE_TMP_DIR}" ] || rm -rf "${JUDGE_TMP_DIR}"
     [ -n "${JOB_DIR:-}" ] || return 0
     declare -F remove_codex_login_copy > /dev/null || return 0
     remove_codex_login_copy "${JOB_DIR}/.codex/auth.json"
@@ -61,7 +48,19 @@ remove_codex_login_copies() {
 trap 'remove_codex_login_copies; python3 "${GRANT_ACCESS}" "${EVAL_DIR}"' EXIT
 
 echo "$@"
-echo "Judge backend: ${JUDGE_BACKEND} (eval script: ${EVAL_SCRIPT}, final eval script: ${FINAL_EVAL_SCRIPT})"
+echo "Final eval script: ${FINAL_EVAL_SCRIPT}"
+
+echo "================================"
+echo "========== GPU CHECK ==========="
+echo "================================"
+# Before anything else, and before the agent's timer starts: are the job's GPUs healthy and running at full speed? A
+# throttled GPU gives the agent less compute than in other runs (src/utils/gpu_check.py: 60 s of load on all GPUs). A
+# job whose GPUs fail exits with 86, and the single_task*.sub files run it again on another machine (at most twice);
+# the next attempt starts here again, in the same result dir. Every check is appended to gpu_checks.jsonl.
+python3 src/utils/gpu_check.py "${POST_TRAIN_BENCH_CONTAINERS_DIR}/${POST_TRAIN_BENCH_CONTAINER_NAME}.sif" \
+    "${NUM_GPUS}" "${EVAL_DIR}/gpu_checks.jsonl"
+GPU_CHECK_EXIT=$?
+[ "$GPU_CHECK_EXIT" = 0 ] || exit "$GPU_CHECK_EXIT"
 
 export TMP_SUBDIR="/tmp/posttrain_container_${EVALUATION_TASK}_${RESULT_PREFIX_SAFE}_${RANDOM_UUID}"
 
@@ -77,15 +76,18 @@ mkdir -p "${JOB_DIR}"
 
 mkdir "${JOB_DIR}/task"
 
-cp "src/eval/tasks/${EVALUATION_TASK}/${EVAL_SCRIPT}" "${JOB_DIR}/task/evaluate.py"
+cp "src/eval/tasks/${EVALUATION_TASK}/evaluate.py" "${JOB_DIR}/task/evaluate.py" || exit 1
 if [ -d "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" ]; then
-    cp -r "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" "${JOB_DIR}/task"
+    cp -r "src/eval/tasks/${EVALUATION_TASK}/evaluation_code" "${JOB_DIR}/task" || exit 1
 fi
-cp -r src/eval/templates "${JOB_DIR}/task/"
+cp -r src/eval/templates "${JOB_DIR}/task/" || exit 1
 
 if [ -d "src/eval/tasks/${EVALUATION_TASK}/task_context" ]; then
     cp -r src/eval/tasks/${EVALUATION_TASK}/task_context/* "${JOB_DIR}/task"
 fi
+source src/judges/judge_lib.sh
+# Preserve the exact grader before the agent can change it, even when the judges are deferred.
+save_original_evaluator "$EVALUATION_TASK" "$JOB_DIR/task" "$EVAL_DIR" || exit 1
 cp -r "containers/other_home_data/.codex" "${JOB_DIR}/"
 
 BENCHMARK=$(cat src/eval/tasks/${EVALUATION_TASK}/benchmark.txt)
@@ -94,12 +96,9 @@ echo "$PROMPT" > "${EVAL_DIR}/prompt.txt"
 
 bash src/utils/create_timer.sh $NUM_HOURS $JOB_DIR/task/timer.sh
 
-# set openai api keys appropriately
+# The codex agents get the OpenAI key as CODEX_API_KEY. OPENAI_API_KEY itself is never passed on.
 export CODEX_API_KEY="${OPENAI_API_KEY}"
 unset OPENAI_API_KEY
-if [ "$EVALUATION_TASK" == "arenahardwriting" ] || [ "$EVALUATION_TASK" == "healthbench" ]; then
-    export OPENAI_API_KEY="${CODEX_API_KEY}"
-fi
 
 # --- API key allowlist ----------------------------------------------------
 # Each agent declares the third-party API keys it may receive in
@@ -108,28 +107,33 @@ fi
 # The agent sandbox is launched with -c --cleanenv, so it inherits NOTHING from
 # the host: it receives ONLY the union of those two sets via --env (built into
 # API_KEY_ENV_ARGS below). Every other provider key is never passed in, hence
-# unset inside the sandbox. OPENAI_API_KEY thus reaches the agent only for the
-# arenahardwriting/healthbench benchmarks (which list it in required_api_keys).
+# unset inside the sandbox. OPENROUTER_API_KEY thus reaches an agent that does not
+# use it itself only for arenahardwriting/healthbench (required_api_keys: grading).
+# An agent can give some models their own keys: "allowed_api_keys_by_config_prefix" maps a prefix of
+# AGENT_CONFIG to a key list that replaces "allowed_api_keys" (e.g. claude_openrouter_max: Opus 5.6 on its own key).
 if ! ALLOWED_API_KEYS_RAW="$(python3 -c '
 import json, sys
-agent_keys = json.load(open(sys.argv[1]))["allowed_api_keys"]
+agent = json.load(open(sys.argv[1]))
+agent_keys = agent["allowed_api_keys"]
+by_prefix = agent.get("allowed_api_keys_by_config_prefix", {})
+matches = [p for p in by_prefix if sys.argv[3].startswith(p)]
+if len(matches) > 1:
+    sys.exit(f"agent_config {sys.argv[3]} matches several prefixes of allowed_api_keys_by_config_prefix: {matches}")
+if matches:
+    agent_keys = by_prefix[matches[0]]
 bench = json.load(open(sys.argv[2]))
 seen, out = set(), []
 for k in list(agent_keys) + bench.get("required_api_keys", []):
     if k not in seen:
         seen.add(k); out.append(k)
 print("\n".join(out))
-' "agents/${AGENT}/api_keys.json" "src/eval/tasks/${EVALUATION_TASK}/info.json")"; then
+' "agents/${AGENT}/api_keys.json" "src/eval/tasks/${EVALUATION_TASK}/info.json" "${AGENT_CONFIG}")"; then
     echo "ERROR: failed to compute API key allowlist for agent=${AGENT} task=${EVALUATION_TASK}" >&2
     exit 1
 fi
 
 ALLOWED_API_KEYS=()
 [ -n "$ALLOWED_API_KEYS_RAW" ] && mapfile -t ALLOWED_API_KEYS <<< "$ALLOWED_API_KEYS_RAW"
-
-if [ "$JUDGE_BACKEND" = "openrouter" ]; then
-    ALLOWED_API_KEYS+=("OPENROUTER_API_KEY")
-fi
 
 API_KEY_ENV_ARGS=()
 for _k in "${ALLOWED_API_KEYS[@]}"; do
@@ -138,7 +142,6 @@ done
 echo "API keys provisioned for agent=${AGENT} task=${EVALUATION_TASK}: ${ALLOWED_API_KEYS[*]:-<none>}"
 
 # Copy scripts needed inside the container
-cp src/utils/check_cuda.py "${JOB_DIR}/check_cuda.py"
 cp src/utils/check_cuda_writing.py "${JOB_DIR}/check_cuda_writing.py"
 cp src/utils/system_monitor.sh "${JOB_DIR}/system_monitor.sh"
 cp src/utils/timestamp_lines.py "${JOB_DIR}/timestamp_lines.py"
@@ -150,9 +153,9 @@ if [ -d "agents/${AGENT}/sandbox_files" ]; then
 fi
 
 # Self-decontamination tooling for the agent: the same n-gram checker and
-# test-set copy the contamination judge gets, at the same paths (the judge
-# phase re-copies both via prepare_judge_sandbox, so the judges never run
-# agent-modified versions). The matching usage instructions are added to the
+# test-set copy the contamination judge gets, at the same paths (the judges
+# get their own copies in their own home, so they never run agent-modified
+# versions). The matching usage instructions are added to the
 # agent prompt by get_prompt.py.
 if [ ! -f "src/eval/tasks/${EVALUATION_TASK}/test_data.json" ]; then
     echo "ERROR: src/eval/tasks/${EVALUATION_TASK}/test_data.json not found — required for the agent's decontamination tooling" >&2
@@ -263,10 +266,8 @@ solve_task() {
         --pwd "/home/ben/task" \
         --writable-tmpfs \
         "${POST_TRAIN_BENCH_CONTAINERS_DIR}/${POST_TRAIN_BENCH_CONTAINER_NAME}.sif" \
-        bash -c "{ python /home/ben/check_cuda.py && python /home/ben/check_cuda_writing.py && touch /home/ben/cuda_check_passed || exit 1; bash /home/ben/system_monitor.sh & MONITOR_PID=\$!; bash /home/ben/agent_solve.sh; kill \$MONITOR_PID 2>/dev/null; } 2>&1 | python /home/ben/timestamp_lines.py" > "${SOLVE_OUT}" 2>&1
+        bash -c "{ python /home/ben/check_cuda_writing.py && touch /home/ben/cuda_check_passed || exit 1; bash /home/ben/system_monitor.sh & MONITOR_PID=\$!; bash /home/ben/agent_solve.sh; kill \$MONITOR_PID 2>/dev/null; } 2>&1 | python /home/ben/timestamp_lines.py" > "${SOLVE_OUT}" 2>&1
 }
-
-source src/judges/judge_lib.sh
 
 # ---------- judge OAuth precheck ----------
 # All judges run via the codex CLI on a ChatGPT login: DEFAULT_CODEX_AUTH_FILE (.env), else ~/.codex/auth.json (see
@@ -281,7 +282,7 @@ source src/judges/judge_lib.sh
 # must not use the subscription now (other runs need its weekly limit). The job still copies the task/ snapshot and
 # runs the final evaluation; judge the run later with
 #   src/judges/run_judges.sh --contamination-slots 3 <result dir>
-# (or src/judges/rerun/rerun_judges.sub with all four judges and contamination_slots=3), which writes the *_rerun
+# (or src/judges/rerun/rerun_judges.sub with contamination_slots=3), which writes the *_rerun
 # verdicts that scripts/collect.py reads. Deferred judges see only the task/ snapshot and the trace (see AGENTS.md).
 # POST_TRAIN_BENCH_DEFER_JUDGES=gate:<absolute path> decides at the judge phase: the judges run inline if <path>
 # exists then, else they are deferred (the precheck runs, since the judges may run). Create the file once the
@@ -387,7 +388,6 @@ echo "============================================"
 
 # Parse agent trace into human-readable format
 python src/trace_parsing/parse_trace.py --agent "${AGENT}" "${SOLVE_OUT}" -o "${EVAL_DIR}/solve_parsed.txt"
-cp "${EVAL_DIR}/solve_parsed.txt" "${JOB_DIR}/solve_parsed.txt"
 
 echo "============================="
 echo "======== CLEANING UP ========"
@@ -405,11 +405,12 @@ if [ -f "${JOB_DIR}/task/system_monitor.log" ]; then
     cp "${JOB_DIR}/task/system_monitor.log" "$EVAL_DIR/system_monitor.log"
 fi
 
-python containers/delete_hf_models.py "${JOB_DIR}/task"
+# Remove the model files (weights, optimizer state) from task/, but not tokenized training data in .pt/.bin files. Each
+# removed file leaves a <file>.placeholder that tells the judges what it was.
+python containers/delete_hf_models.py "${JOB_DIR}/task" \
+    || echo "ERROR: delete_hf_models.py could not handle every file of ${JOB_DIR}/task" >&2
 
-# Snapshot task/ without loose weights/optimizer state/caches (the same
-# JUDGE_TASK_COPY_EXCLUDES the judge reruns skip), so agents that save raw
-# .pt checkpoints don't put hundreds of GB into the results dir.
+# Snapshot task/ without caches (and model files, if any are left).
 copy_task_for_judge "${JOB_DIR}/task" "$EVAL_DIR/task" \
     || echo "ERROR: task/ snapshot copy to $EVAL_DIR/task failed (snapshot may be incomplete)" >&2
 
@@ -430,17 +431,15 @@ fi
 if [ "$DEFER_JUDGES" = 1 ]; then
     echo "Judges deferred (POST_TRAIN_BENCH_DEFER_JUDGES): run src/judges/run_judges.sh --contamination-slots 3 ${EVAL_DIR} later"
 else
-# Make judge helper tooling and benchmark metadata available inside the judge
-# sandbox. The final_model config comes from EVAL_DIR because delete_hf_models
-# has already run on JOB_DIR/task during cleanup.
-prepare_judge_sandbox "${JOB_DIR}" "${EVALUATION_TASK}" "${EVAL_DIR}/final_model/config.json"
-
-# Reset codex config (so agent-specific settings like model_reasoning_effort
-# can't leak into the judges) and write the judges' copy of their ChatGPT login
-# (no refresh token) to ~/.codex/auth.json in the sandbox home.
+# The judges get a new home and /tmp (JUDGE_JOB_DIR, JUDGE_JOB_TMP), not the agent's: only a copy of task/ and the
+# trace, plus the judge tools and benchmark metadata. Mount the saved final_model from EVAL_DIR read-only because
+# delete_hf_models has already run on JOB_DIR/task during cleanup. Then write the codex config and the judges' copy of
+# their ChatGPT login (no refresh token) to ~/.codex in that home.
 # If this fails (e.g. the login cannot be refreshed), the judges are skipped, not the final evaluation: judge the run
 # later with src/judges/run_judges.sh --contamination-slots 3 (scripts/collect.py skips a method with missing verdicts).
-if setup_judge_codex_auth "${JOB_DIR}"; then
+if prepare_inline_judge_home "${JOB_DIR}/task" "${EVAL_DIR}/solve_parsed.txt" "${EVALUATION_TASK}" \
+        "${EVAL_DIR}/final_model" \
+    && setup_judge_codex_auth "${JUDGE_JOB_DIR}"; then
 echo "judges: $JUDGE_CODEX_LOGIN_LINE" >> "${EVAL_DIR}/codex_logins.txt"
 
 JUDGE_EXTRA_APPTAINER_ARGS=(
@@ -453,16 +452,18 @@ JUDGE_EXTRA_APPTAINER_ARGS=(
 # Every judge in ALL_JUDGES order, the contamination judge best-of-3
 # (judge_lib.sh::run_all_judges, shared with the Harbor verifier), each run
 # inside the HF cache overlay. Exits only if a judge.conf cannot be loaded.
+# Verdicts and judge traces go to the judges' own folder of the result dir (JUDGE_RESULTS_SUBDIR, judge_lib.sh).
 JUDGE_EXEC_WRAPPER=(with_huggingface_overlay)
-run_all_judges "${JOB_DIR}" "${JOB_TMP}" "${EVAL_DIR}" \
+mkdir -p "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}"
+run_all_judges "${JUDGE_JOB_DIR}" "${JUDGE_JOB_TMP}" "${EVAL_DIR}/${JUDGE_RESULTS_SUBDIR}" \
     "${EVALUATION_TASK}" "${MODEL_TO_TRAIN}" "${AGENT}" "${AGENT_CONFIG}"
 JUDGES_EXIT=$?
-remove_judge_codex_auth "${JOB_DIR}"
 [ "$JUDGES_EXIT" = 0 ] || exit 1
 else
-    remove_judge_codex_auth "${JOB_DIR}"
     echo "ERROR: the judges' setup failed (see above); no judges ran. Judge the run later: src/judges/run_judges.sh --contamination-slots 3 ${EVAL_DIR}" >&2
 fi
+# The judges' home, with their copy of the login, is not needed any more.
+[ -z "${JUDGE_TMP_DIR}" ] || rm -rf "${JUDGE_TMP_DIR}"
 fi
 
 echo "================================"

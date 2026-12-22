@@ -1,0 +1,20 @@
+# Checks the retry lines of the single_task*.sub files without GPUs: a job that exits 86 (the GPU check's fault, see
+# src/run_task.sh) runs again, at most twice, each time on a machine it has not run on; another exit status ends it.
+#   condor_submit_bid 35 -a "exit_status=86" dev_utils/gpu_check/retry_test.sub   # 3 attempts on 3 machines
+#   condor_submit_bid 35 -a "exit_status=1" dev_utils/gpu_check/retry_test.sub    # 1 attempt
+# Each attempt prints its machine and the job's MachineAttrMachine* to logs/retry_test_<cluster>.out (overwritten by
+# the next attempt) ; the machines of all attempts are in logs/retry_test_<cluster>.log.
+exit_status = 86
+executable = /bin/bash
+arguments = dev_utils/gpu_check/retry_test.sh $(exit_status)
+error = logs/retry_test_$(Cluster).err
+output = logs/retry_test_$(Cluster).out
+log = logs/retry_test_$(Cluster).log
+request_memory = 1024
+request_cpus = 1
+max_retries = 2
+retry_until = ExitCode =!= 86
+job_machine_attrs = Machine
+job_machine_attrs_history_length = 2
+requirements = TARGET.Machine =!= MY.MachineAttrMachine0 && TARGET.Machine =!= MY.MachineAttrMachine1
+queue

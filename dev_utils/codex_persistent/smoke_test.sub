@@ -1,0 +1,13 @@
+# Smoke test of agents/codex_non_api_persistent (see smoke_test.sh). CPU only. Submit from the repo root:
+#   condor_submit_bid 15 -a "out_dir=<dir>" dev_utils/codex_persistent/smoke_test.sub
+executable = /bin/bash
+arguments = dev_utils/codex_persistent/smoke_test.sh $(out_dir)
+environment = "HOME=$ENV(HOME)"
+error = logs/codex_persistent_smoke_$(Cluster).err
+output = logs/codex_persistent_smoke_$(Cluster).out
+log = logs/codex_persistent_smoke_$(Cluster).log
+request_cpus = 4
+request_memory = 16384
+request_disk = 20G
++BypassLXCfs = "true"
+queue

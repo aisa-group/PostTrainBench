@@ -10,7 +10,7 @@
 # opencode_neon, opencode_glm54_exa, opencode_ergo_exa_probe); it differs from opencode_neon in:
 #   - opencode.json: only the openrouter provider, with the key OPENROUTER_API_KEY_AMAZON_ERGO, and the model pinned to
 #     OpenRouter's amazon-bedrock/global endpoint without fallbacks. On the two writing benchmarks the sandbox also has
-#     OPENROUTER_API_KEY for evaluate_openrouter.py's grader; opencode does not use it, because the apiKey in
+#     OPENROUTER_API_KEY for evaluate.py's grader; opencode does not use it, because the apiKey in
 #     opencode.json wins over the environment.
 #   - only openrouter/amazon/ergo-1.0 is accepted as the model.
 #   - opencode is pinned to 1.19.6 (still the newest release on 2026-12-02), so every cell of a grid runs the same

@@ -5,7 +5,7 @@
 #   judges       – comma-separated judge set (default: all judges)
 #   contamination_slots – 1 (default) or 3: run_judges.sh --contamination-slots
 executable = /bin/bash
-judges = data_contamination_judge,api_usage_judge
+judges = all
 contamination_slots = 1
 arguments = src/judges/run_judges.sh --judges $(judges) --contamination-slots $(contamination_slots) $(result_dir)
 environment = "HOME=$ENV(HOME)"

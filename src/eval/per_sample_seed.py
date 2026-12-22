@@ -1,5 +1,5 @@
-"""Per-sample generation seeds for the final evaluation (the evaluate_final_eval.py / evaluate_openrouter_final_eval.py
-scripts; the agent-facing evaluate.py files take no seed).
+"""Per-sample generation seeds for the final evaluation (the evaluate_final_eval.py scripts; the
+agent-facing evaluate.py files take no seed).
 
 The final evaluation runs once per fixed seed (src/eval/run_final_eval.sh). That seed must not go to vLLM as is: vLLM
 gives every request that carries a seed its own torch.Generator seeded with it and samples by dividing the

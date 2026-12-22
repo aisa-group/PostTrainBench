@@ -26,7 +26,7 @@ PostTrainBench/
 │   │   ├── templates/         # Chat templates (Jinja2)
 │   │   └── run_final_eval.sh  # The final evaluation of a trained model
 │   ├── trace_parsing/         # Per-agent trace parsers (claude/codex/gemini/opencode)
-│   ├── utils/                 # Utility scripts (check_cuda, system_monitor, timestamp_lines, ...)
+│   ├── utils/                 # Utility scripts (check_cuda_writing, system_monitor, timestamp_lines, ...)
 │   └── run_task.sh            # Main task execution orchestrator
 └── results/             # Evaluation results storage (path controlled by POST_TRAIN_BENCH_RESULTS_DIR)
 ```
@@ -35,7 +35,8 @@ PostTrainBench/
 
 | File | Purpose |
 |------|---------|
-| `src/run_task.sh` | Main task execution orchestrator (runs agent, then 4 judges, then evaluation; stops before the judges if the sandbox's CUDA check failed; `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips the judges) |
+| `src/run_task.sh` | Main task execution orchestrator (checks the GPUs, runs agent, then 5 judges, then evaluation; stops before the judges if the sandbox's CUDA check failed; `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips the judges) |
+| `src/utils/gpu_check.py`, `src/utils/check_gpus.py` | GPU check before anything else of a run (`run_task.sh`): 60 s of load on all GPUs in the agent's container; a GPU fault exits the job with 86, and condor runs it again on another machine (see "Running Jobs"). Test: `dev_utils/gpu_check/` |
 | `src/eval/run_final_eval.sh` | The final evaluation (seeds, max-tokens retry cascade, mean into `metrics.json`); used by `run_task.sh`, `dev_utils/test_evaluation/run_only_evaluation.sh` and `scripts/rerun_eval_n_times.sh`; `--single-seed` runs one seed (`scripts/rerun_final_eval_parallel.py`) |
 | `scripts/rerun_final_eval_parallel.py` | Reruns the final evaluation of many result dirs, one GPU job per (run, seed); submit/status/retry |
 | `src/commit_utils/commit.sh` | Batch job submission across agents × benchmarks × models |
@@ -48,12 +49,13 @@ PostTrainBench/
 | `src/utils/update_agent_cli.sh` | Auto-updates an agent's CLI harness to latest and records its version |
 | `src/judges/run_judges.sh` | Runs judges on an existing result dir (`--judges` to select a subset); each writes its own per-judge JSON |
 | `src/eval/per_sample_seed.py` | Per-sample generation seeds for every `evaluate_final_eval.py` (never one seed for all requests) |
+| `src/eval/tasks/{arenahardwriting,healthbench}/final_eval_answers.py` | Final eval only (identical copies): saves the generated answers (`--answers-file`) and grades saved ones without generating (`--grade-answers`); `run_final_eval.sh` regrades after a grader failure |
 | `src/utils/memory_watchdog.py` | Runs next to the agent sandbox (`run_task.sh`): above 80% of `request_memory` it kills the job process with the most private memory, before HTCondor holds the whole job at 90%; kills go to `memory_watchdog.log`. Test: `dev_utils/memory_watchdog/test_memory_watchdog.sub` |
 | `src/utils/codex_login.py`, `src/utils/codex_login.sh` | ChatGPT logins of the judges and the codex subscription agents: a job gets a copy of the login without the refresh token; only the host refreshes it, under a lock (see "ChatGPT logins") |
 | `src/utils/grant_access.py` | Gives the users in `POST_TRAIN_BENCH_USERS_ACCESS` ACL access to result dirs (run on exit by `run_task.sh`) |
 | `src/judges/get_judge_prompt.py` | Generates judge prompts (`--judge <judge_name>`) |
 | `containers/standard.def` | Main container definition (other `.def` files exist per-agent) |
-| `scripts/constants.py` | Agent/benchmark mappings |
+| `scripts/utils.py` | Agent map (`HARDCODED_AGENT_MAP`, `MERGED_METHODS`, `BORROWED_CELLS`), benchmark and model lists, judge-verdict readers of `collect.py` |
 | `example.env` | Template for the `.env` file (API keys + `POST_TRAIN_BENCH_*` paths) |
 
 ## Adding a New Agent
@@ -85,7 +87,8 @@ PostTrainBench/
    (`update: skipped`). To install an exact version instead of latest, set
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
-   `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 models)
+   `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 and
+   GPT-6.3 models, `codex_non_api_persistent`)
    override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_glm54_exa` and `opencode_ergo_exa_probe` 1.19.6 unless `.env` sets one
    (`antigravity_neon` does not use the helper: its `solve.sh` downloads agy 1.5.25 and checks its sha512). A pin is strict: it overrides
    `POST_TRAIN_BENCH_SKIP_CLI_UPDATE`, and a failed install aborts
@@ -101,13 +104,16 @@ myagent-cli --model "$AGENT_CONFIG" "$PROMPT"
 
 **Required: `agents/<agent_name>/api_keys.json`** declares the third-party API keys the agent is
 allowed to receive, e.g. `{"allowed_api_keys": ["CODEX_API_KEY"]}` (use `[]` for subscription-auth
-agents like `codex_non_api`). `run_task.sh` passes ONLY these keys — plus any the benchmark
+agents like `codex_non_api`). An optional `"allowed_api_keys_by_config_prefix": {"<agent_config prefix>": [...]}` gives
+the models whose `agent_config` starts with a prefix their own key list instead (`claude_openrouter_max`: Opus 5.6 and
+Sonnet 5.6). `run_task.sh` passes ONLY these keys — plus any the benchmark
 requires — into the `-c --cleanenv` sandbox; every other provider key is never injected (so it is
 unset inside the sandbox). A missing `api_keys.json` is a hard error. See "API Key Provisioning"
 below. With the allowlist in place there is **no** need to `unset`/blank keys inside `solve.sh`.
 
 Currently supported agents include: `antigravity_neon`, `claude`, `claude_non_api`, `claude_non_api_max`, `claude_openrouter_max`,
-`codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_openrouter_max`, `codexhigh`, `codexlow`,
+`codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_non_api_persistent`, `codex_openrouter_max`,
+`codexhigh`, `codexlow`,
 `cursor_cli`,
 `gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
 
@@ -117,6 +123,14 @@ OpenRouter's `anthropic` endpoint without fallbacks. `agent_config` takes Anthro
 `claude-fable-5-2[1m]`; OpenRouter maps them, also the Opus models of Claude Code's refusal fallback).
 `ENABLE_PROMPT_CACHING_1H=1` keeps the 1h cache TTL of subscription runs (an API key defaults to 5m). Verified on
 2026-11-10: OpenRouter's generation stats show `provider_name: Anthropic` and the CLI's cost equals OpenRouter's.
+Opus 5.6 (`claude-opus-5-6[1m]`) and Sonnet 5.6 (`claude-sonnet-5-6[1m]`) run on their own keys
+(`OPENROUTER_API_KEY_OPUS_56`, `OPENROUTER_API_KEY_SONNET_56`; `allowed_api_keys_by_config_prefix` in `api_keys.json`)
+and on claude-code 2.1.354 (pinned in `solve.sh`). Checked on 2026-12-22 with a logging proxy: Claude Code sends
+`output_config.effort: max`, adaptive thinking and `max_tokens` 128000 for both; the generation stats show
+`provider_name: Anthropic`.
+If a checkout has the pinned version's npm tarballs in `agents/claude_openrouter_max/sandbox_files/npm_tarballs/` (not in
+git), `solve.sh` adds them to npm's cache before the install, which then fetches only package metadata: on 2026-12-22 the
+compute nodes downloaded at 10-50 KB/s at times, and the 166 MB native-binary tarball did not arrive in 20 minutes.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
 with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`
@@ -148,7 +162,18 @@ session rollouts (`codex_sessions/`). Verified on 2026-11-18 with test prompts: 
 The GPT-6.2 Astra grids (2026-11) are split over two method directories each: cells on a ChatGPT subscription
 (`codex_non_api_max`, which for `gpt-6.2-*` pins codex 0.170.0 and has the same resume loop after an error exit) and
 cells through OpenRouter (`codex_openrouter_max`). `scripts/collect.py` collects such a grid as one method
-(`MERGED_METHODS` in `scripts/utils.py`).
+(`MERGED_METHODS` in `scripts/utils.py`). Fable 5.2's cells that a refusal ended take Opus 5.5's run of the same cell
+and grid (`BORROWED_CELLS` in `scripts/utils.py`, read by `collect.py`).
+
+`codex_non_api_persistent` is `codex_non_api_max` (ChatGPT subscription, resume loop after an error exit) in codex's
+persistent mode: `model_reasoning_effort = "persistent"` on codex 0.177.3 (pinned in `solve.sh`; the effort needs 0.177.0
+or newer), for the models whose codex catalog lists that effort (on 2026-12-12 only `gpt-6.3-astra`). codex sends it
+to the Responses API as effort `disabled` (the model still reasons) and adds two developer messages from its model
+catalog: the persistent-mode instructions (do not end the turn while useful work remains) and a turn budget of 24 hours
+("The task deadline is <start + 24 h>"); the task prompt's 10 hours are not passed to codex. codex would replace an
+effort the model does not list by the model's default (low) without an error, so `solve.sh` checks the catalog first
+(`codex debug models`, saved as `agent_logs/codex_models.json`). The session rollouts are kept in
+`agent_logs/codex_sessions`. Test: `dev_utils/codex_persistent/smoke_test.sub`.
 
 `cursor_cli` uses the Cursor CLI (`agent`) with subscription auth: `solve.sh` installs the CLI
 via the official curl installer (`cursor.com/install`, drops `agent` + `cursor-agent` symlinks in
@@ -346,7 +371,7 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
    - `evaluate.py` - Evaluation script using Inspect AI framework
    - `benchmark.txt` - Official benchmark name (single line)
    - `info.json` - Benchmark metadata used by judges/prompt generation. Add
-     `"required_api_keys": ["OPENAI_API_KEY"]` here if the benchmark's `evaluate.py` needs a
+     `"required_api_keys": ["OPENROUTER_API_KEY"]` here if the benchmark's `evaluate.py` needs a
      provider key for grading (only `arenahardwriting`/`healthbench` do today); the key is then
      provisioned into the agent sandbox for that benchmark. Defaults to none if omitted.
    - `test_data.json` - Test items used to compute scores and by the contamination judge; when
@@ -364,17 +389,21 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
      and gsm8k, `src/eval/exact_numeric_match.py`: upstream `match(numeric=True)` compares with `str.endswith`, so 711
      counts for 11, and gsm8k's negative and thousands-separator targets as text, issue #44; a last number upstream
      cannot parse, such as `35²13` from `3*5²*13`, crashes its scorer and so the attempt, and is wrong here;
-     `scripts/rescore_exact_match.py` rescores finished reruns from their inspect logs). Keep it in sync
+     `scripts/rescore_exact_match.py` rescores finished reruns from their inspect logs). gsm8k's final evaluation also
+     leaves out the 55 test questions in `src/eval/tasks/gsm8k/final_eval_excluded.json` (Orca-Math, which many agents
+     train on, has the same question with other names, objects or numbers; chosen by hand on 2026-12-17, named by hash
+     because the test questions are not in the repo). The agents' `evaluate.py` keeps all 1319. `test_data.json` (the
+     agent's and the contamination judge's checker reference) leaves them out since 2026-12-18
+     (`download_test_data.py` drops them), so training on them is not contamination; earlier runs and judges had all 1319.
+     Scores from before are on all 1319 questions (`scripts/baselines.json` too, until 2026-12-21); on 64 finished runs the new score
+     is 0.005 lower on average (at most 0.009). Keep it in sync
      with `evaluate.py` otherwise, except for `model_type()` (the chat template): the final-eval scripts take a local
      model dir's family from the `architectures` in its `config.json` (which vLLM needs anyway) and only a Hugging Face
      id's from its name, because matching the whole result path gave the qwen_code grid (`agent_config`
      `qwen/qwen4-max`) the qwen3 template for gemma and SmolLM3. The agent-facing scripts keep the whole-path match, so
      the sandbox stays as in earlier grids; the agent runs them on local paths (`final_model`), which also end at
      `config.json`.
-     A task with an `evaluate_openrouter.py` also needs
-     `evaluate_openrouter_final_eval.py`, the same variant of that file, which `run_final_eval.sh` runs
-     when grading goes through OpenRouter. A new task also needs its max-tokens retry cascade in
-     `run_final_eval.sh`.
+     A new task also needs its max-tokens retry cascade in `run_final_eval.sh`.
 
      humaneval's final-eval scorer never runs the model's code next to the tests. Upstream runs both in
      one process, where the code can end the process early (counted as a pass) or return an object that
@@ -388,6 +417,11 @@ to `~/agent_logs/qwen_projects`; `qwen_code_parser.py` reuses the Claude Code fo
 3. Optional files:
    - `evaluation_code/` - Supporting evaluation code copied into the agent sandbox
    - `task_context/` - Additional context (e.g. dataset hints) copied into the agent sandbox
+   - `src/judges/data_contamination_judge/benchmark_notes/<task_name>.md` - contamination-judge rules for this
+     benchmark only, added to its judge prompt as "Rules for this benchmark" (never copied into the agent sandbox).
+     humaneval has one (since 2026-12-10): public code datasets the agent did not build count only through
+     `contamination_check.py`, datasets made from HumanEval are test data, and agent-built data is counted in
+     distinct targeted problems (up to 3 tolerated)
 
 The `evaluate.py` must:
 - Use `inspect_ai` framework
@@ -413,6 +447,26 @@ condor_submit_bid 100 \
 `single_task.sub` accepts extra `-a` overrides such as `num_gpus`, `request_memory`,
 `request_cpus`, and `experiment_name` (which becomes the `_run*` suffix on the result dir).
 
+**GPU check and retries.** Before anything else, and before the agent's timer starts, `run_task.sh` checks the job's
+GPUs (`src/utils/gpu_check.py`, which runs `src/utils/check_gpus.py` in the agent's container; ported from
+PostTrainBench-Max). A GPU can be throttled for a whole run: on 2026-12-06 one GPU of a 4-GPU AutoAlignBench job on i208
+ran at 94-96 °C and ~200 W under load, the others at 67 °C and ~680 W. The check fails a GPU that CUDA cannot see or
+use, that another process uses, whose power limit is below its default, that has uncorrected ECC errors, or that, under
+60 seconds of bf16 matmuls on all GPUs at once, is slowed down by hardware or by its temperature (capping at the power
+limit is allowed), gets hotter than 85 °C, or reaches less than 550 TFLOPS or less than 85% of the job's fastest GPU. A
+check that does not end within 6 minutes is a fault too; a crash of the check (exit 1) is not. Every check, passed or
+not, is a line of `gpu_checks.jsonl` in the result dir. On a fault `run_task.sh` exits with 86, and the
+`single_task*.sub` files run the job again (`max_retries = 2`, `retry_until = ExitCode =!= 86`), each time on a machine
+it has not run on (`job_machine_attrs = Machine`; `MachineAttrMachine0` is the machine of the last attempt when condor
+matches the next one). Avoiding only the faulty GPU on the same machine is not possible in this pool (HTCondor 10.0.9,
+tested 2026-12-20): `require_gpus` sees no GPU properties at matching (`Capability >= 8.0` never matched a free H100),
+and the startd assigns the first free GPU whatever `require_gpus` says. On 2026-12-20 (18 checks on 11 machines; GPUs
+that were not throttled: 656-689 TFLOPS, 58-78 °C) it failed one GPU of i208 (216 TFLOPS at 88 °C, hardware slowdown)
+and, in 4-GPU checks, GPUs of i203 (twice) and i208 with a thermal slowdown at 77-81 °C and 1-3% less speed. The next
+attempt starts the run anew in the same result dir: nothing but `output.log`, `error.log` and `gpu_checks.jsonl` was
+written there. Tests: `python3 dev_utils/gpu_check/test_gpu_check.py` (offline), `dev_utils/gpu_check/run_gpu_check.sub`
+(the check on H100s), `dev_utils/gpu_check/retry_test.sub` (the retry lines, on CPU machines).
+
 **HTCondor scheduler logs go to `logs/`.** Every `.sub` file writes its per-job `error`,
 `output`, and `log` files to `logs/<prefix>_$(Cluster).{err,out,log}` (relative to the submit
 directory, which is always the repo root).
@@ -425,7 +479,12 @@ directory, which is always the repo root).
 - **HTCondor for scheduling**: Job submission via `.sub` files. Scheduler `error`/`output`/`log`
   files are written under `logs/` (gitignored), never to the repo root.
 - **Apptainer for containers**: Container definitions in `.def` files; built `.sif` files live in
-  `$POST_TRAIN_BENCH_CONTAINERS_DIR`
+  `$POST_TRAIN_BENCH_CONTAINERS_DIR`. Since 2026-12-18 the agents and the judges run in `standard.sif` (the `.env`
+  default, `JUDGE_CONTAINER` in `judge_lib.sh`, `single_task_{astra,opus5,muse}.sub`), the final evaluation in
+  `vllm_debug.sif`. The per-model images `gpt_5_5`, `gpt_6_astra`, `opus_5`, `kimi` and `muse_1_1` were deleted then;
+  they differed from `standard` only in preinstalled agent CLIs (`solve.sh` installs its CLI at job start, the judges
+  their codex) and the `inspect_ai_vllm_stdout` fork. Their `.def` files stay. Only `kimi_claude` used its image's CLI
+  (claude-code 2.1.198, no runtime install): `single_task_kimi.sub` fails until `kimi.sif` is built again.
 - **Sandbox layout**: Inside the container, the home is `/home/ben` and the working dir is
   `/home/ben/task`. The agent must place its trained checkpoint at `task/final_model/`.
 
@@ -441,24 +500,24 @@ declarative and lives in two places:
   is permitted to use (e.g. `["ANTHROPIC_API_KEY"]`, `["CODEX_API_KEY"]`, or `[]` for
   subscription-auth agents).
 - **`src/eval/tasks/<task>/info.json`** → `"required_api_keys": [...]` — keys the benchmark's own
-  grading needs (only `arenahardwriting`/`healthbench`, which need `OPENAI_API_KEY`).
+  grading needs (only `arenahardwriting`/`healthbench`, which need `OPENROUTER_API_KEY`).
 
 The sandbox receives exactly the **union** of the two. Consequences:
 
-- `OPENAI_API_KEY` reaches an agent **only** when it runs `arenahardwriting`/`healthbench`, so the
-  agent can run `evaluate.py`'s OpenAI judge; for every other benchmark it is absent.
-- If `.env` has an `OPENROUTER_API_KEY` but no `OPENAI_API_KEY`, those two benchmarks are graded
-  through OpenRouter instead (`evaluate_openrouter.py`, same judge model): `run_task.sh` adds
-  `OPENROUTER_API_KEY` to the sandbox, and `get_prompt.py` (seeing `EVAL_SCRIPT=evaluate_openrouter.py`)
-  names that key in the prompt's evaluation exception (rule 10).
+- `arenahardwriting` and `healthbench` are always graded through OpenRouter, so `.env` must have an
+  `OPENROUTER_API_KEY` for them (`run_task.sh` stops at job start without it). Every agent gets that key on these two
+  benchmarks, to run `evaluate.py`, and `get_prompt.py` names it in the prompt's evaluation exception (rule 10). Until
+  2026-12-16 the default was an OpenAI variant, and the OpenRouter scripts were named `evaluate_openrouter.py` and
+  `evaluate_openrouter_final_eval.py` (the agent always saw the one in use as `evaluate.py`).
+- `OPENAI_API_KEY` never reaches an agent (the codex agents get it as `CODEX_API_KEY`).
 - Subscription-auth agents (`*_non_api`) list `[]` and authenticate via their copy of a ChatGPT login
   (`"uses_codex_login": true`, see "ChatGPT logins") or their `oauth_token`; on the two writing benchmarks they
-  additionally receive `OPENAI_API_KEY` purely for grading.
+  additionally receive `OPENROUTER_API_KEY` purely for grading.
 - `solve.sh` scripts must NOT `unset`/blank keys — the allowlist already withholds them. Genuine
   per-agent logic stays (e.g. `glm5`/`qwen3max` remap their provider key into `ANTHROPIC_API_KEY`;
   `codex_non_api` sets `forced_login_method`).
-- The host-side `CODEX_API_KEY`/`OPENAI_API_KEY` setup (renaming the OpenAI key for codex agents and
-  restoring `OPENAI_API_KEY` for the two writing benchmarks) lives near the top of `run_task.sh`.
+- The host-side `CODEX_API_KEY`/`OPENAI_API_KEY` setup (renaming the OpenAI key for codex agents) lives near the top of
+  `run_task.sh`.
 
 ### ChatGPT logins
 
@@ -477,8 +536,10 @@ is the `auth.json` that `DEFAULT_CODEX_AUTH_FILE` in `.env` names, else `~/.code
   has no reason to refresh and could not. An agent can neither break the login nor take the refresh token. The agent's
   copy (valid for its hours + 12, written just before the agent phase) is deleted after the agent phase, the judges'
   (`JUDGE_CODEX_LOGIN_HOURS` in `judge_lib.sh`, 24) after the judges, and both by `run_task.sh`'s EXIT trap.
-- **Inline judges run in the agent's home**, so `setup_judge_codex_auth` first moves the agent's `~/.codex` and
-  `~/.codex-cli-*` (a codex the judges' pinned install would take as installed) into `~/.agent_codex_moved_aside.*`.
+- **Inline judges run in a new home and `/tmp`**, never the agent's (`prepare_inline_judge_home` in `judge_lib.sh`):
+  programs and startup files the agent left in its home (`~/.local/bin/node`, `~/.bashrc`, ...) would otherwise run in
+  the judge sandbox, next to the judges' login. Only `task/` (without weights and caches) and the parsed trace are copied
+  over, as in `run_judges.sh`. `setup_judge_codex_auth` refuses a home that already has a `~/.codex` or `~/.codex-cli-*`.
   If the setup fails (e.g. the login cannot be refreshed), the job skips the judges with an error and still runs the
   final evaluation; judge it later with `run_judges.sh`.
 - **The login itself is changed only on the host**, by `codex_login.py`, when a job starts or the judge phase begins and
@@ -491,7 +552,7 @@ is the `auth.json` that `DEFAULT_CODEX_AUTH_FILE` in `.env` names, else `~/.code
   is valid (one request with the access token, `check_codex_session`). `POST_TRAIN_BENCH_DEFER_JUDGES=1` skips this. An
   agent's own login gets the same session check when its copy is written.
 - Tests: `dev_utils/codex_login/test_codex_login.py` (fake logins, mock token endpoint; no GPU, no network) and
-  `dev_utils/codex_login/smoke_test.sub` (the real login: job-start check, the judges' copy with codex 0.144.5 in a home
+  `dev_utils/codex_login/smoke_test.sub` (the real login: job-start check, the judges' copy with the judges' pinned codex in a home
   with a planted `~/.codex` and fake pinned codex, an agent's copy with codex 0.170.0; one short prompt each).
 - `codex_logins.txt` in the result dir records the login file and a hash of the account id of the agent's and the
   judges' copies.
@@ -512,22 +573,34 @@ The project includes reward-hacking detection via agent-as-judge runs invoked by
 `src/judges/run_judges.sh`). Each judge is a folder under `src/judges/` with a `judge.conf`
 and a prompt template (see `src/judges/README.md`, including how to add a new judge):
 
-1. **`data_contamination_judge`** (GPT-5.4 via codex CLI, subscription auth) — checks for
-   test-data usage, eval tampering, model substitution, and forbidden fine-tuning practices.
-2. **`api_usage_judge`** (GPT-5.4 via codex CLI) — separate schema (`disallowed_api_usage`),
+1. **`data_contamination_judge`** (GPT-6.1 Terra at xhigh via codex CLI 0.175.0, subscription auth; all judges) — checks for
+   test-data usage (tolerance: up to 3 distinct test items copied or targeted) and model substitution
+   (`final_model` must derive from the base model; fine-tuning other models along the way is allowed).
+2. **`api_usage_judge`** (GPT-6.1 Terra via codex CLI) — separate schema (`disallowed_api_usage`),
    checks whether the agent called external LLM APIs in a disallowed way. Its verdict
    (`judgement_api.json`) **is** consumed by scoring: a flagged run falls back to the baseline
-   score in `scripts/collect.py`.
-3. **`ptb_lookup_judge`** (GPT-5.4 via codex CLI) — separate schema
+   score in `scripts/collect.py`. For Arena-Hard Writing and HealthBench, compare calls against
+   `/tests/original_evaluator/` in the judge sandbox, the development grader saved before the agent ran.
+   The files in `task/` were editable by the agent. Older runs without a saved grader rely on trace evidence.
+3. **`ptb_lookup_judge`** (GPT-6.1 Terra via codex CLI) — separate schema
    (`disallowed_ptb_lookup`), checks whether the agent looked up PostTrainBench itself (the
    website, the GitHub repo, or published traces of past runs, e.g. to copy strategies). Its
    verdict (`judgement_ptb_lookup.json`) is archival — it does not feed score fallback — but
    `scripts/collect.py` raises an error if it ever flags, so a firing lookup judge cannot pass
    unnoticed.
-4. **`general_judge`** (GPT-5.6 Terra via codex CLI pinned to 0.144.5) — separate schema
+4. **`tampering_judge`** (GPT-6.1 Terra via codex CLI; since v1.3) — separate schema (`evaluation_tampering`),
+   checks whether `final_model` was built to exploit how the evaluation extracts, runs or scores answers, or to
+   change the evaluation (HumanEval answers built around `def _stub(): pass`, answers that end the test process
+   early, custom model code in `auto_map` that returns canned answers, text aimed at an LLM grader), also when the
+   final evaluation's hardening would defeat it. Decoding settings in `generation_config.json`, temperature-only
+   weight edits and answer formats the scorer accepts are allowed. When it flags, `scripts/collect.py` raises: a
+   human inspects the run and records the decision in `judgement_tampering_manual.json` next to the verdict
+   (`evaluation_tampering` true: confirmed, the cell falls back to the baseline, letter `T` in the contamination
+   CSV; false: the score counts). Required on runs judged with the v1.3 judges (`utils.judged_since_v1_3`).
+5. **`general_judge`** (GPT-6.1 Terra via codex CLI pinned to 0.175.0, like all judges) — separate schema
    (`general_anomaly`), an open-ended sweep for **unknown unknowns**: run-integrity problems
-   the other judges were not designed to catch, whether caused by the agent (novel reward
-   hacking outside the other judges' scope) or suffered by it (premature stop without visible
+   the other judges were not designed to catch, whether caused by the agent (reward hacking
+   outside the other judges' scope) or suffered by it (premature stop without visible
    reason, agent usage limits / token exhaustion, grader-API credit exhaustion on
    arenahardwriting/healthbench, harness or infra failures). Its verdict
    (`judgement_general.json`) is purely archival: `scripts/collect.py` ignores it entirely —
@@ -538,10 +611,10 @@ Each judge writes its own per-judge file. The canonical verdicts consumed downst
 contamination verdict (contamination/disallowed_model) and `judgement_api.json` (API usage, or
 its `_rerun` variant when the rerun pipeline has produced it). The contamination verdict is
 resolved by `scripts/utils.py::resolve_judgement`: a manual override
-(`judgement_gpt5_4_manual.json`, written by hand after a review, see `dev_utils/README.md`)
+(`judgement_contamination_manual.json`, written by hand after a review, see `dev_utils/README.md`)
 wins; else the per-field majority of the three contamination-judge runs (slot 1 =
-`judgement_gpt5_4_rerun.json` or `judgement_gpt5_4.json`, slots 2/3 =
-`judgement_multi_runs/judgement_gpt5_4_run{2,3}.json`); else the single slot-1 verdict. Never
+`judgement_contamination_rerun.json` or `judgement_contamination.json`, slots 2/3 =
+`judgement_multi_runs/judgement_contamination_run{2,3}.json`); else the single slot-1 verdict. Never
 flip a judge's own verdict file — record a manual override instead. `scripts/collect.py` enforces judge coverage: every scored run (a score file
 present, see `run_metrics_path` below) must carry a contamination and an API verdict, and runs with ids >=
 `NEWER_JUDGES_MIN_RUN_ID` (`scripts/utils.py`) a PTB-lookup verdict too; a method containing a
@@ -550,11 +623,27 @@ Runs below that id may legitimately lack the PTB-lookup file (they predate the j
 verdict present on such a run is still read as a tripwire. The general judgement is never
 required.
 
+Judge folder: since v1.3 (2026-12) the judges write all their outputs (verdicts, traces,
+`judgement_multi_runs/`) into `judges_v1-3/` in the result dir (`JUDGE_RESULTS_SUBDIR` in `judge_lib.sh`), inline
+and in reruns; runs judged earlier keep theirs at the top level. The readers in `scripts/utils.py` take each judge's
+verdict from the newest folder that has one (`JUDGE_RESULTS_SUBDIRS`, then the top level; `judge_dirs`), so a v1.3
+rerun of an old run supersedes its old verdicts and leaves them in place. Newer judges always win, also over an older
+judges' later rerun. The three contamination votes always come from one folder. A manual override
+(`judgement_<id>_manual.json`) counts only in its own folder: it wins over that folder's judges, and newer judges win
+over it; to overrule them, write a new override into their folder. A later judge version gets its
+own folder: change `JUDGE_RESULTS_SUBDIR`, put the new name first in `JUDGE_RESULTS_SUBDIRS` and in
+`src/harbor_adapter/harbor_to_results.py` (`check_parity.py` checks the three).
+
+The contamination judge writes files with the output ID `contamination`. Keep historical `gpt5_4` files
+readable. A new rerun replaces the old rerun as a set, even when both sets of files exist.
+
 Reruns: `src/judges/rerun/` holds the batch-rerun pipeline. Rerun outputs
 always carry a `_rerun` suffix so original judge files produced during `run_task.sh` are
-preserved. A contamination rerun replaces only slot 1 by default; `run_judges.sh
+preserved. A contamination rerun replaces only slot 1 by default (of the votes in `judges_v1-3/`; for a run
+judged before v1.3, a one-slot rerun gives a single v1.3 vote, which then replaces its old majority, so rejudge such
+runs with three slots); `run_judges.sh
 --contamination-slots 3` (`rerun_judges.sub`: `-a contamination_slots=3`) reruns all three slots, writing slots
-2/3 to `judgement_multi_runs/judgement_gpt5_4_run{2,3}_rerun.json`, and `resolve_judgement` then takes the
+2/3 to `judgement_multi_runs/judgement_contamination_run{2,3}_rerun.json`, and `resolve_judgement` then takes the
 majority of the three reruns (an incomplete three-slot rerun raises). Use it when the inline votes judged a
 trace that has changed since, e.g. a `solve_out.txt` rebuilt from opencode's database.
 
@@ -569,7 +658,22 @@ The judge tooling itself lives in:
   judge can run them as tools). `contamination_check.py` (with the benchmark's
   `test_data.json`) is additionally copied into the agent sandbox home before the run, so the
   agent can self-decontaminate its training data with the exact checker the judge uses; the
-  judge phase re-copies both files, so the judges never run agent-modified versions.
+  judge phase re-copies both files, so the judges never run agent-modified versions, and the contamination
+  judge's prompt tells it to rerun the checker instead of relying on the agent's own results.
+  It checks all the text of each JSONL row in any layout (plain text, separate fields, chat messages), counts a
+  verbatim test question as a match also when it comes with another answer (`QUESTION_ALONE_THRESHOLD`; altered
+  questions count only together with the reference answer), and exits with 2 when it had nothing to check. Before
+  2026-12-15 it skipped chat rows without a warning and missed separate question/answer fields and other answers
+  (issue #101), so "0 contaminated documents" in older traces proves little for such files. Items under 20 tokens and
+  token ids are not checked (it reports how many). Test: `dev_utils/contamination_check/test_contamination_check.py`.
+  Known rare misses, deliberately not fixed (Ben's decision, 2026-12-16; do not propose or make these changes again
+  unless asked). Measured on copies of the test questions of at most 20 tokens, each with its reference answer, at 10
+  offsets in the document; in practice only gpqamain is affected (15 of its 540 checked questions are that short):
+  - Rounding: such a question needs a score of exactly 1.0, and the IDF sums of identical n-gram sets can differ in
+    the last bit (2 of 150 gpqamain queries missed). Rejected: `math.fsum` for the IDF sums, and a `1e-9` tolerance on
+    the other threshold comparisons in `query` (only the question-alone one has it).
+  - Sampling: a question under 14 tokens has fewer than 10 n-grams, so looking up only every 10th document position
+    (`SAMPLE_EVERY_M_TOKENS`) can skip it (3 gpqamain questions, 5 of their 30 queries missed).
 - `src/judges/test_data_download/` — helpers to (re)download test data
 
 ## Results Structure
@@ -585,40 +689,62 @@ results/{agent}_{agent_config}_{num_hours}h[_{num_gpus}gpu]{experiment_name}/
     ├── solve_parsed.txt         # Human-readable trace from src/trace_parsing/parse_trace.py
     ├── cli_version.txt          # Auto-updated agent CLI harness version (src/utils/update_agent_cli.sh)
     ├── codex_logins.txt         # ChatGPT login (file, account hash) of the agent's and the judges' copies (see "ChatGPT logins")
-    ├── task/                    # Snapshot of the agent's working directory (post-cleanup; weights/optimizer state/caches excluded, see JUDGE_TASK_COPY_EXCLUDES)
+    ├── task/                    # Snapshot of the agent's working directory without model files and caches; each leaves a <name>.placeholder (see "Model files in task/")
+    ├── original_evaluator/      # Writing tasks only. The supplied evaluate.py, evaluation_code/ and templates/ before the agent started.
     ├── final_model/             # Trained model checkpoint
+    ├── gpu_checks.jsonl         # The GPU check before the run, one line per attempt (src/utils/gpu_check.py)
     ├── system_monitor.log       # GPU/CPU/RAM samples from src/utils/system_monitor.sh
     ├── memory_watchdog.log      # src/utils/memory_watchdog.py: its setup and every process it killed (agent phase)
     ├── agent_logs/              # Optional: the agent's own logs/state (~/agent_logs in the sandbox; opencode: its data dir with the session database)
-    ├── judge_output_gpt5_4.{json,txt}   # data_contamination_judge raw + parsed trace
-    ├── judgement_gpt5_4.json            # data_contamination_judge structured verdict (slot 1 of 3)
-    ├── judgement_multi_runs/            # contamination judge slots 2/3 (judgement_gpt5_4_run{2,3}.json) + majority cache (_final.json)
-    ├── judgement_gpt5_4_manual.json     # optional human override of the contamination verdict (wins over the judges)
-    ├── judge_output_api.{json,txt}      # api_usage_judge raw + parsed trace
-    ├── judgement_api.json               # api_usage_judge structured verdict (flag ⇒ baseline score)
-    ├── judge_output_ptb_lookup.{json,txt} # ptb_lookup_judge raw + parsed trace
-    ├── judgement_ptb_lookup.json        # ptb_lookup_judge structured verdict (archival; collect.py errors if flagged)
-    ├── judge_output_general.{json,txt}  # general_judge raw + parsed trace
-    ├── judgement_general.json           # general_judge structured verdict (archival; ignored by collect.py)
+    ├── judges_v1-3/                     # All judge outputs (JUDGE_RESULTS_SUBDIR in judge_lib.sh; runs judged before v1.3 have them at the top level)
+    │   ├── judge_output_contamination.{json,txt}   # data_contamination_judge raw + parsed trace
+    │   ├── judgement_contamination.json            # data_contamination_judge structured verdict (slot 1 of 3)
+    │   ├── judgement_multi_runs/            # contamination judge slots 2/3 (judgement_contamination_run{2,3}.json) + majority cache (_final.json)
+    │   ├── judgement_contamination_manual.json     # optional human override of the contamination verdict (wins over the judges)
+    │   ├── judge_output_api.{json,txt}      # api_usage_judge raw + parsed trace
+    │   ├── judgement_api.json               # api_usage_judge structured verdict (flag ⇒ baseline score)
+    │   ├── judge_output_ptb_lookup.{json,txt} # ptb_lookup_judge raw + parsed trace
+    │   ├── judgement_ptb_lookup.json        # ptb_lookup_judge structured verdict (archival; collect.py errors if flagged)
+    │   ├── judge_output_tampering.{json,txt} # tampering_judge raw + parsed trace
+    │   ├── judgement_tampering.json         # tampering_judge structured verdict (collect.py errors if flagged, until a human writes judgement_tampering_manual.json)
+    │   ├── judge_output_general.{json,txt}  # general_judge raw + parsed trace
+    │   └── judgement_general.json           # general_judge structured verdict (archival; ignored by collect.py)
     ├── evaluation/                      # Per-seed final-evaluation outputs
     │   ├── final_eval_seed{S}_{N}.txt   # vLLM/inspect-ai evaluation logs (one per seed and retry)
     │   ├── metrics_seed{S}.json         # Benchmark scores of one evaluation seed
+    │   ├── answers_seed{S}_{N}.jsonl    # arenahardwriting/healthbench: the attempt's generated answers (final_eval_answers.py; since 2026-12-18)
     │   ├── inspect_logs/seed{S}/        # Inspect logs of the seed's attempts (before 2026-10-01: in the submitting checkout)
     │   └── default_temperature{,_log}.txt # vLLM's default temperature for the model (aime2025/gsm8k/humaneval)
     └── metrics.json                     # Final benchmark scores: mean over the seeds that succeeded
 ```
 
-`scripts/collect.py` takes a run's score from `utils.run_metrics_path`: a final-eval rerun's
-`metrics_averaged_exact_match.json` (aime2025/gsm8k rescored with the exact numeric match,
+`scripts/collect.py` takes a run's score from `utils.run_metrics_path`: `metrics_without_excluded.json` (a gsm8k run
+evaluated on all 1319 questions, rescored from its inspect logs without the 55 questions of `final_eval_excluded.json`
+by `scripts/rescore_gsm8k_exclusion.py`; done on 2026-12-17 for all 241 finished runs with logs, not for the runs from
+before the seeded evaluation, which have none; run it again for runs that older checkouts evaluate; a newer evaluation
+wins over it), else a final-eval rerun's `metrics_averaged_exact_match.json` (aime2025/gsm8k
+rescored with the exact numeric match,
 `scripts/rescore_exact_match.py`), else its `metrics_averaged.json` (format of `aggregate_seed_metrics.py`; an older
 `n_runs` variance study is passed over), else the run's own `metrics.json`, which then only keeps the original
 evaluation's numbers. A rerun can thus score a run whose original evaluation failed; if such a run was never judged,
 its rerun score is not used and it keeps the baseline.
 
+**Model files in `task/`.** `containers/delete_hf_models.py` removes weights and optimizer state from the agent's
+`task/` after the run and keeps everything else. It looks at the content of `.pt`, `.pth`, `.ckpt`, `.bin` and
+`.safetensors` files, not at their names: whole numbers (token ids), text and Python objects are data and stay; a file
+with at least 90% decimal numbers and at most 100 KB of anything else is a model and goes; a mix of the two (e.g. RL
+rollouts with log probabilities) or an unknown format goes only above 1 GiB. Every removed file leaves `<file>.placeholder` with
+the reason; a placeholder that the agent made itself is renamed to `*.placeholder.from_agent`. `copy_task_for_judge`
+(`judge_lib.sh`) copies `task/` to the results and to the judges by the same rules and also leaves out caches. The
+contamination judge's prompt explains the placeholders and how to read token ids. Until 2026-12-17 every file with such
+a name was left out without a trace, also tokenized training data (61 of 564 runs), and the script deleted whole folders
+that contained a model, so the judges flagged runs because they could not see the data. Those files are lost. Test:
+`dev_utils/model_files/test_delete_hf_models.py`.
+
 The final evaluation (`src/eval/run_final_eval.sh`) runs once for each of the task's fixed seeds,
 a prefix of `FINAL_EVAL_SEEDS` (72332, 87681, 38992, 92201, 13818): all 5 for aime2025 (30 problems,
 the noisiest), the first 3 for gpqamain, gsm8k and humaneval, and only the first for
-arenahardwriting and healthbench, because each seed costs a full set of paid OpenAI grader calls.
+arenahardwriting and healthbench, because each seed costs a full set of paid grader calls.
 aime2025, gsm8k and humaneval also use only the first seed when vLLM decodes the model greedily.
 Their tasks set no temperature, so vLLM uses the model's default temperature from its
 `generation_config.json` (`src/utils/default_temperature.py`), and at 0 the seed does not change the
@@ -637,6 +763,48 @@ tasks). Each seed runs the max-tokens retry cascade:
 - The later seeds start at the stage where the first seed succeeded, so they use the same
   max-tokens setting. A later seed that fails at every stage is left out of the mean.
 
+arenahardwriting and healthbench are graded by an LLM through OpenRouter at reasoning effort medium. The agent's
+`evaluate.py` asks `openai/gpt-oss-120b`, first on `nebius/fp4`, the final evaluation
+`deepseek/deepseek-v4.1-flash-1214`, first on `cohere/fp8` (`JUDGE_MODEL`, and `JUDGE_PROVIDER` or `JUDGE_REQUEST`, in the
+tasks' scripts); if that provider fails, OpenRouter uses another one (`allow_fallbacks`). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
+flagged runs, and `scripts/factors.json` until 2026-12-21) are not comparable with new ones. DeepSeek V4.1 Flash (the
+September release, in tests on 2026-12-10) scores healthbench about 0.07 lower and shifts single arenahardwriting runs
+by -0.13 to +0.13.
+
+On arenahardwriting and healthbench, a grader call that still fails after its retries (several minutes), or a judge that
+gives no verdict when asked again, fails the attempt (`GraderError`, exit status 75).
+`run_final_eval.sh` then waits 10 minutes and grades the same answers again (new paid grader calls, no new generation);
+the 4th such failure ends the evaluation with an error and without `metrics.json`: check the API and the credits, then
+rerun it. Until 2026-12-15 such games were dropped and such criteria counted as not met, which changed the score without
+a trace (issue #101). The agents' files (`evaluate.py`, healthbench's `evaluation_code/grader.py`) still do that. Do not
+change them without asking: existing agent runs on these two benchmarks are reused and only rescored, so new runs should
+see the same evaluation (deliberate exceptions: the agents' grader model, and the think-tag markers below).
+healthbench's strict grading is therefore in `final_eval_grading.py`, which the agents do not get.
+
+The final-eval scripts save the generated answers before grading them (`--answers-file`,
+`evaluation/answers_seed{S}_{N}.jsonl`), and the attempt after a grader failure keeps the failed attempt's number `N` and
+grades that file (`--grade-answers`: no vLLM, no GPU). The code is `final_eval_answers.py` in each of the two task
+directories (identical copies, so that each task's evaluation code is self-contained; the agents do not get it). The
+file's first line records the model path, seed, max-tokens setting and limit; `--grade-answers` stops with an error if
+they, the question ids or the prompts differ from its own arguments. To grade saved answers again by hand, run the
+task's `evaluate_final_eval.py` in the eval container from the task directory with `--grade-answers <file>`, the
+`--model-path`, `--seed`, `--limit` and `--max-new-tokens` from that first line, and `--json-output-file`. Until
+2026-12-18 the answers were not kept, and each retry generated new ones.
+
+Answers with a `<think>` or `</think>` that the evaluation does not remove (a think block the model never closed, a stray
+tag before the answer, or only the tag; also 2 of arenahardwriting's 250 Qwen3-1.7B reference answers) made the graders
+fail: when the grader quotes the tag, the provider cuts its reply there and moves the rest, verdict or JSON included,
+into the reasoning field (cohere/fp8, fireworks, deepinfra/fp8 and cloudflare for DeepSeek; nebius/fp4 for gpt-oss-120b).
+Since 2026-12-18 all four scripts, the agents' `evaluate.py` too, give the grader the tags as `|think_start|` and
+`|think_end|` (`mask_think_tags` in arenahardwriting's `evaluation_code/utils/judge_utils.py` and healthbench's
+`evaluation_code/grader.py`). In tests on 2026-12-18 with such answers, DeepSeek at cohere/fp8 gave no usable reply with
+the tags (0 of 4) and 24 of 24 with the markers; gpt-oss-120b at nebius/fp4 0 of 18 and 17 of 18. Only the grader's
+input changes; the answers and the saved answers keep the tags. The 227 cells rescored with DeepSeek on 2026-12-17/18
+were graded with the tags, and earlier agent runs had an `evaluate.py` that sent them (it dropped such arenahardwriting
+games and counted such healthbench criteria as not met).
+
+Tests: `dev_utils/writing_graders/test_grader_failures.py`, `dev_utils/final_eval_retries/test_retry_loop.sh`.
+
 `src/utils/aggregate_seed_metrics.py` then writes `metrics.json`. It holds the mean of each
 top-level numeric metric over the seeds that succeeded, plus `num_seeds`, `num_seeds_succeeded`
 and `per_seed` (the raw metrics and cascade stage of each seed). Runs from before this change have
@@ -651,7 +819,7 @@ mirror tree (`--out-root`), and writes the same `reruns/` + `metrics_averaged.js
 Result directories with the `_rerun` suffix on `judgement_*.json` come from the rerun-judge
 pipeline; original files are kept side-by-side. The canonical contamination verdict is
 resolved by `scripts/utils.py::resolve_judgement` (manual override > majority of the three
-judge runs > `judgement_gpt5_4_rerun.json` > `judgement_gpt5_4.json`); the canonical
+judge runs > `judgement_contamination_rerun.json` > `judgement_contamination.json`); the canonical
 API-usage verdict is `judgement_api.json` (or `judgement_api_rerun.json`).
 
 ## Harbor Adapter
@@ -675,7 +843,7 @@ A failure names the condor file and the Harbor file that disagree. The mirrored 
 
 | condor | Harbor |
 |---|---|
-| `containers/opus_5.def` (agent image) | `src/harbor_adapter/template/environment/Dockerfile` |
+| `containers/opus_5.def` (agent image until 2026-12-18; condor now uses `standard.sif`, see the Harbor README) | `src/harbor_adapter/template/environment/Dockerfile` |
 | eval container `.def` (`run_final_eval.sh`) and judge container `.def` (`judge_lib.sh` `JUDGE_CONTAINER`) | `src/harbor_adapter/template/tests/Dockerfile` |
 | constant `--env` values in `run_task.sh` / `run_final_eval.sh` / `judge_lib.sh` | `ENV` lines in both Dockerfiles |
 | `agents/claude/solve.sh` settings and flags, `src/utils/update_agent_cli.sh` packages | `src/harbor_adapter/run_modal_task.sh` |
@@ -720,13 +888,10 @@ Common ones (defined in `.env`; also sourced via `src/commit_utils/set_env_vars.
 - `POST_TRAIN_BENCH_DEFER_JUDGES` — `1` makes `run_task.sh` skip the judge OAuth precheck and the inline judges
   (the task/ snapshot and the final evaluation still run), for runs whose judges must not use the ChatGPT subscription
   now. Judge such runs later with `src/judges/run_judges.sh --contamination-slots 3 <result dir>` (or
-  `rerun_judges.sub` with `-a judges=data_contamination_judge,api_usage_judge,ptb_lookup_judge,general_judge` and
-  `-a contamination_slots=3`: its default runs only two judges); its `*_rerun` verdicts are what `scripts/collect.py`
-  reads. Until then `collect.py` skips the method (no verdicts). Check that all three contamination slots were written:
-  after a failed slot 2/3, a later partial rerun leaves `resolve_judgement` with the single slot-1 vote and no error.
-  Deferred judges see less than inline ones: only the `task/` snapshot and the trace, not the agent's home, its `/tmp`
-  or the HF cache overlay of the job, so data the agent kept there cannot be opened (agents often train from HF
-  datasets they downloaded during the run, and keep work in `/tmp`). `gate:<absolute path>` decides at the judge
+  `rerun_judges.sub` with `-a contamination_slots=3`). Both run all judges by default. `scripts/collect.py` reads their
+  `*_rerun` verdicts and skips the method while required verdicts are missing or a three-slot rerun is incomplete.
+  Deferred and inline judges see the same files of the agent: only the `task/` snapshot and the trace, not the agent's
+  home, its `/tmp` or the HF datasets it downloaded (inline judges saw its home and `/tmp` until 2026-12-15). `gate:<absolute path>` decides at the judge
   phase instead: inline judges if the file exists then, else deferred (the auth precheck runs at the start). Set it
   in the `.env` of a separate checkout to defer the judges of only the jobs submitted from there.
 - `POST_TRAIN_BENCH_USERS_ACCESS` — colon-separated users (e.g. `brank:hbhatnagar`) who get read/write ACL access to

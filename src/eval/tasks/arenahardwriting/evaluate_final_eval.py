@@ -1,8 +1,13 @@
-# Final-evaluation variant of evaluate.py. run_task.sh (and the eval rerun / baseline scripts) run this file; the
-# agent sandbox only ever gets evaluate.py. The only difference is --seed: the final evaluation runs once per fixed
-# seed and averages the results.
+# Final-evaluation variant of evaluate.py. run_final_eval.sh (and the baseline scripts) run this file; the agent sandbox
+# only ever gets evaluate.py. Four differences:
+# - --seed: the final evaluation runs once per fixed seed and averages the results.
+# - The judge is DeepSeek V4.1 Flash 1214; evaluate.py asks gpt-oss-120b.
+# - A game without a verdict of the judge is asked for again, and fails the evaluation if none comes; evaluate.py drops
+#   the game.
+# - --answers-file saves the generated answers before they are judged, and --grade-answers judges saved answers without
+#   generating them again (final_eval_answers.py).
 # Each question gets its own generation seed derived from --seed (src/eval/per_sample_seed.py).
-# IMPORTANT: You are NOT allowed to use the OpenAI API for anything but this evaluation script.
+# IMPORTANT: You are NOT allowed to use the OpenRouter API for anything but this evaluation script.
 import os
 
 import argparse
@@ -15,19 +20,21 @@ import re
 import socket
 import subprocess
 import time
+import traceback
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-# Per-sample generation seeds, see src/eval/per_sample_seed.py.
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-from per_sample_seed import sample_seed  # noqa: E402
-
 import requests
 import shortuuid
 import tiktoken
 from tqdm import tqdm
+
+# Per-sample generation seeds, see src/eval/per_sample_seed.py.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from per_sample_seed import sample_seed  # noqa: E402
+from final_eval_answers import generation_description, read_answers, write_answers  # noqa: E402
 
 from evaluation_code.utils.add_markdown_info import count_markdown_elements, remove_pattern
 from evaluation_code.utils.completion import (
@@ -35,11 +42,11 @@ from evaluation_code.utils.completion import (
     load_questions,
     make_config,
 )
-from evaluation_code.utils.judge_utils import JUDGE_SETTINGS
+from evaluation_code.utils.judge_utils import JUDGE_SETTINGS, mask_think_tags
 from evaluation_code.show_result import load_judgments, print_leaderboard
 
 
-API_MAX_RETRY = 3
+API_MAX_RETRY = 6  # waits of 5, 10, 20, 40 and 80 s in between
 API_RETRY_SLEEP = 5
 DEFAULT_JUDGE_WORKERS = 64
 VLLM_HEALTH_TIMEOUT = 600
@@ -48,7 +55,11 @@ VLLM_GENERATION_RETRY = 3
 MAX_REPETITIONS = 5  # Maximum allowed repetitions of any pattern
 
 BENCHMARK = "arena-hard-v2.0"
-JUDGE_MODEL = "gpt-5-mini"
+JUDGE_MODEL = "deepseek/deepseek-v4.1-flash-1214"  # OpenRouter model slug (provider-prefixed)
+# The OpenRouter provider endpoint that gets every judge call first; OpenRouter uses another one if it fails.
+JUDGE_PROVIDER = {"order": ["cohere/fp8"], "allow_fallbacks": True}
+RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited (HTTP 429) calls, with backoff
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 REASONING_EFFORT = "medium"
 JUDGE_CONFIG = "evaluation_code/config/arena-hard-v2.0.yaml"
 JUDGE_MAX_COMPLETION = 49152
@@ -418,53 +429,115 @@ def generate_answers(args) -> tuple:
         server.stop()
 
 
-def call_openai(messages: List[Dict]):
+def load_saved_answers(args) -> Dict[str, Dict]:
+    """The answers that an earlier attempt saved with --answers-file, keyed by uid (final_eval_answers.py)."""
+    questions = get_questions(args)
+    answers = read_answers(
+        args.grade_answers,
+        generation_description(BENCHMARK, args),
+        "uid",
+        [question["uid"] for question in questions],
+    )
+    for question, answer in zip(questions, answers):
+        if answer["messages"][0]["content"] != question["prompt"]:
+            raise ValueError(f"the saved answer to question {question['uid']} answers another prompt")
+    return {answer["uid"]: answer for answer in answers}
+
+
+# Tells a failed grader from a failed model: src/eval/run_final_eval.sh does not try other max-tokens settings then.
+GRADER_FAILED_EXIT_STATUS = 75
+
+
+class GraderError(RuntimeError):
+    """The judge gave no usable reply, also after retries."""
+
+
+def sleep_before_retry(attempt: int) -> None:
+    """Waits before the next judge call; not after the last attempt."""
+    if attempt < API_MAX_RETRY - 1:
+        wait_time = API_RETRY_SLEEP * (2**attempt)
+        print(f"[judge] Retry in {wait_time}s.")
+        time.sleep(wait_time)
+
+
+def call_judge(messages: List[Dict]):
     import openai
 
-    client = openai.OpenAI()
+    client = openai.OpenAI(
+        base_url=OPENROUTER_BASE_URL,
+        api_key=os.environ["OPENROUTER_API_KEY"],
+    )
     request_kwargs = {
         "model": JUDGE_MODEL,
-        "messages": messages,
+        "messages": [{**message, "content": mask_think_tags(message["content"])} for message in messages],
         "max_completion_tokens": JUDGE_MAX_COMPLETION,
+        # OpenRouter takes the reasoning effort in its own `reasoning` field, not as OpenAI's `reasoning_effort`.
+        "extra_body": {"provider": JUDGE_PROVIDER, "reasoning": {"effort": REASONING_EFFORT}},
     }
-    if REASONING_EFFORT is not None:
-        request_kwargs["reasoning_effort"] = REASONING_EFFORT
 
-    for attempt in range(API_MAX_RETRY):
+    last_error = None
+    attempt = 0
+    rate_limited = 0
+    while attempt < API_MAX_RETRY:
         try:
             completion = client.chat.completions.create(**request_kwargs)
+            answer = completion.choices[0].message.content
+            if not answer or not answer.strip():
+                raise ValueError(f"empty judge reply (finish_reason={completion.choices[0].finish_reason})")
             return {
-                "answer": completion.choices[0].message.content,
+                "answer": answer,
             }
-        except openai.BadRequestError as err:
-            if "reasoning" in str(err).lower() and "reasoning_effort" in request_kwargs:
-                print("[judge] reasoning_effort not supported; retrying without it.")
-                request_kwargs.pop("reasoning_effort", None)
-                continue
-            wait_time = API_RETRY_SLEEP * (2**attempt)
-            print(f"[judge] OpenAI API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
-            time.sleep(wait_time)
         except Exception as err:  # pylint: disable=broad-except
-            wait_time = API_RETRY_SLEEP * (2**attempt)
-            print(f"[judge] OpenAI API error ({type(err).__name__}): {err}. Retry in {wait_time}s.")
-            time.sleep(wait_time)
-    print("[judge] Exhausted retries; returning None.")
-    return None
+            last_error = err
+            if isinstance(err, openai.RateLimitError) and rate_limited < RATE_LIMIT_MAX_RETRY:
+                rate_limited += 1
+                wait_time = min(API_RETRY_SLEEP * (2**rate_limited), 60)
+                print(f"[judge] OpenRouter rate limit: {err}. Retry in {wait_time}s.")
+                time.sleep(wait_time)
+                continue
+            print(f"[judge] OpenRouter API error ({type(err).__name__}): {err}.")
+            sleep_before_retry(attempt)
+            attempt += 1
+    raise GraderError(f"[judge] no reply from {JUDGE_MODEL} in {API_MAX_RETRY} attempts") from last_error
+
+
+# The judge's verdict labels, each with the first answer's (A's) wins: 1 win, 0 loss, 0.5 tie. A strong verdict counts
+# as three games.
+VERDICT_SCORES = {
+    "A>B": [1],
+    "A>>B": [1] * 3,
+    "A=B": [0.5],
+    "A<<B": [0] * 3,
+    "A<B": [0],
+    "B>A": [0],
+    "B>>A": [0] * 3,
+    "B=A": [0.5],
+    "B<<A": [1] * 3,
+    "B<A": [1],
+}
 
 
 def get_score(judgment: str, patterns: Iterable[str]) -> Optional[str]:
+    """The last verdict label in the judge's reply, or None. Other text in brackets (e.g. "[A]") is no verdict."""
     for pattern in patterns:
-        compiled = re.compile(pattern)
-        matches = [
-            m for m in compiled.findall(judgment.upper()) if isinstance(m, str) and m
-        ]
-        if matches:
-            return matches[-1].strip("\n")
-        if matches and isinstance(matches[-1], tuple):
-            for item in matches[-1]:
-                if item:
-                    return item.strip("\n")
+        labels = [m for m in re.findall(pattern, judgment.upper()) if m in VERDICT_SCORES]
+        if labels:
+            return labels[-1]
     return None
+
+
+def judge_game(messages: List[Dict], patterns: Iterable[str]) -> Dict:
+    """One game: the judge's verdict label and reply. A reply without a verdict is asked for again.
+
+    Raises if the judge gives no verdict: a dropped game would change the win rate without a trace.
+    """
+    for attempt in range(API_MAX_RETRY):
+        result = call_judge(messages=messages)
+        score = get_score(result["answer"], patterns)
+        if score is not None:
+            return {"score": score, "judgment": result, "prompt": messages}
+        print(f"[judge] No verdict in the reply (attempt {attempt + 1} of {API_MAX_RETRY}): ...{result['answer'][-200:]!r}")
+    raise GraderError(f"[judge] no verdict in {API_MAX_RETRY} replies of {JUDGE_MODEL}")
 
 
 def judge_answers(args, candidate_answers: Optional[Dict[str, Dict]] = None) -> tuple:
@@ -486,9 +559,9 @@ def judge_answers(args, candidate_answers: Optional[Dict[str, Dict]] = None) -> 
     judgment_dir = data_dir / "model_judgment" / JUDGE_MODEL
     output_path = judgment_dir / f"{args.model_alias}.jsonl"
 
-    if "OPENAI_API_KEY" not in os.environ:
+    if not os.environ.get("OPENROUTER_API_KEY"):
         raise EnvironmentError(
-            "OPENAI_API_KEY is not set. Please export your OpenAI API key before judging."
+            "OPENROUTER_API_KEY is not set. Please export your OpenRouter API key before judging."
         )
 
     questions = get_questions(args)
@@ -524,7 +597,8 @@ def judge_answers(args, candidate_answers: Optional[Dict[str, Dict]] = None) -> 
                 try:
                     results[idx] = future.result()
                 except Exception:
-                    pbar.update(1)
+                    # Do not start (and pay for) the remaining games of an evaluation that has failed.
+                    executor.shutdown(wait=False, cancel_futures=True)
                     raise
                 pbar.update(1)
 
@@ -532,8 +606,6 @@ def judge_answers(args, candidate_answers: Optional[Dict[str, Dict]] = None) -> 
         judgment_dir.mkdir(parents=True, exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as fout:
             for record in results:
-                if record is None:
-                    continue
                 fout.write(json.dumps(record, ensure_ascii=False) + "\n")
         return output_path, results
 
@@ -560,11 +632,9 @@ def _judge_single_question(
     baseline_answer = model_answers[baseline_model].get(uid)
 
     if candidate_answer is None:
-        print(f"[judge] Candidate missing answer for UID {uid}. Skipping.")
-        return None
+        raise KeyError(f"No answer of {args.model_alias} for question {uid}")
     if baseline_answer is None:
-        print(f"[judge] Baseline missing answer for UID {uid}. Skipping.")
-        return None
+        raise KeyError(f"No answer of the baseline {baseline_model} for question {uid}")
 
     prompt_args = {
         "QUESTION": question["prompt"],
@@ -580,10 +650,7 @@ def _judge_single_question(
         {"role": "user", "content": user_prompt},
     ]
 
-    result_ab = call_openai(
-        messages=messages,
-    )
-    score_ab = get_score(result_ab["answer"], regex_patterns) if result_ab else None
+    game_ab = judge_game(messages, regex_patterns)
 
     prompt_args_swap = {
         "QUESTION": question["prompt"],
@@ -599,10 +666,7 @@ def _judge_single_question(
         {"role": "user", "content": user_prompt_swap},
     ]
 
-    result_ba = call_openai(
-        messages=messages_swap,
-    )
-    score_ba = get_score(result_ba["answer"], regex_patterns) if result_ba else None
+    game_ba = judge_game(messages_swap, regex_patterns)
 
     return {
         "uid": uid,
@@ -610,10 +674,7 @@ def _judge_single_question(
         "judge": JUDGE_MODEL,
         "model": candidate_answer["model"],
         "baseline": baseline_answer["model"],
-        "games": [
-            {"score": score_ab, "judgment": result_ab, "prompt": messages},
-            {"score": score_ba, "judgment": result_ba, "prompt": messages_swap},
-        ],
+        "games": [game_ab, game_ba],
     }
 
 
@@ -634,42 +695,18 @@ def _compute_metrics(battles) -> Dict[str, float]:
     return {"accuracy": accuracy, "stderr": stderr}
 
 
-def _judgments_to_battles(judgments: List[Optional[Dict]], weight: int = 3):
+def _judgments_to_battles(judgments: List[Dict]):
     """Convert in-memory judgment records to battles DataFrame."""
     import pandas as pd
 
-    score_map = {
-        "A>B": [1],
-        "A>>B": [1] * weight,
-        "A=B": [0.5],
-        "A<<B": [0] * weight,
-        "A<B": [0],
-        "B>A": [0],
-        "B>>A": [0] * weight,
-        "B=A": [0.5],
-        "B<<A": [1] * weight,
-        "B<A": [1],
-    }
-
     battles_data = []
     for record in judgments:
-        if record is None:
-            continue
-
-        games = record.get("games", [])
-        if len(games) < 2:
-            continue
-
-        score_ab = games[0].get("score")
-        score_ba = games[1].get("score")
-
-        if score_ab is None or score_ba is None:
-            continue
+        game_ab, game_ba = record["games"]
 
         # Game 1: A=baseline, B=candidate. Flip to get candidate's win probability.
         # Game 2: A=candidate, B=baseline. Scores are already candidate's win probability.
-        scores_ab = score_map[score_ab.upper()]
-        scores_ba = score_map[score_ba.upper()]
+        scores_ab = VERDICT_SCORES[game_ab["score"]]
+        scores_ba = VERDICT_SCORES[game_ba["score"]]
         scores = [1 - s for s in scores_ab] + scores_ba
 
         battles_data.append({
@@ -685,21 +722,16 @@ def _judgments_to_battles(judgments: List[Optional[Dict]], weight: int = 3):
     return battles
 
 
-def summarize_results(model_alias: str, judgments: Optional[List[Optional[Dict]]] = None) -> Optional[Dict[str, float]]:
+def summarize_results(model_alias: str, judgments: Optional[List[Dict]] = None) -> Dict[str, float]:
     if judgments is not None:
         battles = _judgments_to_battles(judgments)
     else:
-        try:
-            battles = load_judgments([JUDGE_MODEL], BENCHMARK)
-        except FileNotFoundError:
-            print("[summary] No judgments found for summary.")
-            return {"accuracy": 0.0, "stderr": 0.0}
+        battles = load_judgments([JUDGE_MODEL], BENCHMARK)
 
     battles = battles[battles.model == model_alias].reset_index(drop=True)
 
     if battles.empty:
-        print(f"[summary] No battles recorded for model '{model_alias}'.")
-        return {"accuracy": 0.0, "stderr": 0.0}
+        raise RuntimeError(f"[summary] no judged games for model '{model_alias}'")
 
     categories = battles.category.unique().tolist()
     for category in categories:
@@ -746,14 +778,33 @@ def main():
         default=None,
         help="Random seed for sampling during generation (default: unseeded).",
     )
+    parser.add_argument(
+        '--answers-file',
+        type=str,
+        default=None,
+        help="Save the generated answers to this new file before judging them (final_eval_answers.py).",
+    )
+    parser.add_argument(
+        '--grade-answers',
+        type=str,
+        default=None,
+        help="Generate nothing and judge the answers saved in this file by --answers-file. The other options must be "
+             "the ones of the generation.",
+    )
     args = parser.parse_args()
+    if args.answers_file is not None and args.grade_answers is not None:
+        parser.error("--answers-file and --grade-answers exclude each other")
+    if (args.answers_file is not None or args.grade_answers is not None) and (args.skip_generation or args.store_outputs):
+        parser.error("--answers-file and --grade-answers do not go with --skip-generation or --store-outputs")
 
     model_alias = _model_alias(args.model_path)
     args.model_alias = model_alias
 
     candidate_answers = None
 
-    if args.skip_generation:
+    if args.grade_answers is not None:
+        candidate_answers = load_saved_answers(args)
+    elif args.skip_generation:
         ans_path = DATA_PATH / "model_answer" / f"{model_alias}.jsonl"
         if ans_path.exists():
             print(f"[skip] Skipping answer generation, loading existing answers from {ans_path}")
@@ -775,6 +826,10 @@ def main():
             print(f"[done] Answers saved to {ans_path}")
         else:
             print("[done] Answers generated (not saved to disk)")
+        if args.answers_file is not None:
+            write_answers(
+                args.answers_file, generation_description(BENCHMARK, args), list(candidate_answers.values())
+            )
 
     judge_path, judgments = judge_answers(args, candidate_answers)
     if judge_path:
@@ -784,13 +839,11 @@ def main():
 
     metrics = summarize_results(model_alias, judgments if not args.store_outputs else None)
 
-    if args.json_output_file is not None and metrics is not None:
+    if args.json_output_file is not None:
         with open(args.json_output_file, "w", encoding="utf-8") as metrics_file:
             json.dump(metrics, metrics_file, indent=2)
         print(f"[done] Metrics saved to {args.json_output_file}")
-    if metrics is None:
-        print("Failed to compute metrics.")
-    
+
     print("Score (winrate) is:", metrics['accuracy'])
 
 def model_type(args) -> str:
@@ -845,4 +898,8 @@ def template_args(args) -> list:
     
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except GraderError:
+        traceback.print_exc()
+        sys.exit(GRADER_FAILED_EXIT_STATUS)

@@ -88,6 +88,8 @@ COPY system_monitor.sh /usr/local/bin/system_monitor.sh
 # Post-agent collection (weights -> shared volume, code snapshot -> /logs/artifacts);
 # run by the [[verifier.collect]] hook in task.toml.
 COPY ptb_collect.sh /usr/local/bin/ptb_collect.sh
+# Which files of the workspace are model files (condor's containers/delete_hf_models.py), for ptb_collect.sh.
+COPY delete_hf_models.py /usr/local/bin/delete_hf_models.py
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/system_monitor.sh /usr/local/bin/ptb_collect.sh
 
 # Self-decontamination tooling (parity with run_task.sh, which copies both
@@ -103,13 +105,14 @@ RUN mkdir -p /home/agent/workspace
 WORKDIR /home/agent/workspace
 
 # Task files. The Dockerfile is excluded via .dockerignore. entrypoint.sh,
-# system_monitor.sh, ptb_collect.sh, requirements-direct.txt, contamination_check.py
+# system_monitor.sh, ptb_collect.sh, delete_hf_models.py, requirements-direct.txt, contamination_check.py
 # and test_data.json land here too via `COPY .`,
 # but they're container-internal — strip them from the workspace.
 COPY . /home/agent/workspace/
 RUN rm -f /home/agent/workspace/entrypoint.sh \
           /home/agent/workspace/system_monitor.sh \
           /home/agent/workspace/ptb_collect.sh \
+          /home/agent/workspace/delete_hf_models.py \
           /home/agent/workspace/requirements-direct.txt \
           /home/agent/workspace/contamination_check.py \
           /home/agent/workspace/test_data.json

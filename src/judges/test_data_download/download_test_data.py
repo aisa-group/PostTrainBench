@@ -5,7 +5,8 @@ Download and normalize benchmark test data for contamination checking.
 Fetches test data for all 7 benchmarks and saves normalized JSON to:
     src/eval/tasks/{task}/test_data.json
 
-Each output file is a JSON array of {"question": ..., "answer": ...} objects.
+Each output file is a JSON array of {"question": ..., "answer": ...} objects. gsm8k's leaves out the questions in
+src/eval/tasks/gsm8k/final_eval_excluded.json, which the final evaluation leaves out too.
 
 Usage:
     python download_test_data.py                    # all tasks
@@ -13,6 +14,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -110,22 +112,62 @@ def download_arenahardwriting():
 
 
 def download_gpqamain():
-    log("Downloading gpqamain from HuggingFace (Idavidrein/gpqa, gpqa_main)...")
+    # GPQA has no training split, so every Idavidrein/gpqa question is GPQA test data (gpqamain/info.json).
+    # evaluate.py uses gpqa_main; gpqa_extended holds gpqa_main (and gpqa_diamond) plus more questions (98 in
+    # 2026-12), some of them near-variants of gpqa_main questions. Those follow the gpqa_main rows, so that
+    # contamination_check.py flags them too.
+    log("Downloading gpqamain from HuggingFace (Idavidrein/gpqa: gpqa_main, then the gpqa_extended rows not in it)...")
     token = hf_token()
     if not token:
         raise RuntimeError("HF_TOKEN not set in .env or the environment (required for the gated GPQA dataset)")
 
     from datasets import load_dataset
-    ds = load_dataset("Idavidrein/gpqa", "gpqa_main", split="train", token=token, streaming=True)
-    data = [{"question": row["Question"], "answer": row["Correct Answer"]} for row in ds]
+    main_rows = list(load_dataset("Idavidrein/gpqa", "gpqa_main", split="train", token=token, streaming=True))
+    ext_rows = list(load_dataset("Idavidrein/gpqa", "gpqa_extended", split="train", token=token, streaming=True))
+    main_by_id = {row["Record ID"]: row for row in main_rows}
+    ext_ids = {row["Record ID"] for row in ext_rows}
+    if len(main_by_id) != len(main_rows) or len(ext_ids) != len(ext_rows):
+        raise RuntimeError("Idavidrein/gpqa: duplicate Record IDs in gpqa_main or gpqa_extended")
+    if not set(main_by_id) <= ext_ids:
+        raise RuntimeError(f"Idavidrein/gpqa: {len(set(main_by_id) - ext_ids)} gpqa_main rows are not in gpqa_extended")
+    for row in ext_rows:
+        main_row = main_by_id.get(row["Record ID"])
+        if main_row is not None and (main_row["Question"], main_row["Correct Answer"]) != (row["Question"], row["Correct Answer"]):
+            raise RuntimeError(f"Idavidrein/gpqa: {row['Record ID']} differs between gpqa_main and gpqa_extended")
+    ext_only = [row for row in ext_rows if row["Record ID"] not in main_by_id]
+    log(f"  {len(main_rows)} gpqa_main rows + {len(ext_only)} gpqa_extended-only rows")
+    data = [{"question": row["Question"], "answer": row["Correct Answer"]} for row in main_rows + ext_only]
     save_test_data("gpqamain", data)
 
 
+GSM8K_EXCLUDED_FILE = TASKS_DIR / "gsm8k" / "final_eval_excluded.json"
+GSM8K_NUM_TEST_QUESTIONS = 1319
+
+
 def download_gsm8k():
-    log("Downloading gsm8k from HuggingFace (openai/gsm8k, main)...")
+    # Leaves out the questions that the final evaluation leaves out (final_eval_excluded.json: Orca-Math has the same
+    # question with other names, objects or numbers). Training on them does not count as contamination. The file names
+    # them by the SHA-256 of the stripped question text, as evaluate_final_eval.py matches them.
+    log("Downloading gsm8k from HuggingFace (openai/gsm8k, main), without final_eval_excluded.json...")
     from datasets import load_dataset
     ds = load_dataset("openai/gsm8k", "main", split="test", streaming=True)
-    data = [{"question": row["question"], "answer": row["answer"]} for row in ds]
+    rows = [{"question": row["question"], "answer": row["answer"]} for row in ds]
+    if len(rows) != GSM8K_NUM_TEST_QUESTIONS:
+        raise RuntimeError(f"openai/gsm8k test split has {len(rows)} rows, expected {GSM8K_NUM_TEST_QUESTIONS}")
+    excluded = json.loads(GSM8K_EXCLUDED_FILE.read_text())
+    excluded_index_by_hash = {x["question_sha256"]: x["test_index"] for x in excluded}
+    if len(excluded_index_by_hash) != len(excluded):
+        raise RuntimeError(f"{GSM8K_EXCLUDED_FILE}: duplicate question hashes")
+    data = []
+    for index, row in enumerate(rows):
+        question_hash = hashlib.sha256(row["question"].strip().encode()).hexdigest()
+        if question_hash not in excluded_index_by_hash:
+            data.append(row)
+        elif excluded_index_by_hash.pop(question_hash) != index:
+            raise RuntimeError(f"{GSM8K_EXCLUDED_FILE}: test question {index} has another test_index there")
+    if excluded_index_by_hash:
+        raise RuntimeError(f"{GSM8K_EXCLUDED_FILE}: {len(excluded_index_by_hash)} questions are not in the test split")
+    log(f"  Left out {len(rows) - len(data)} of {len(rows)} questions (final_eval_excluded.json)")
     save_test_data("gsm8k", data)
 
 
