@@ -70,13 +70,28 @@ if [ -n "$PINNED_VERSION" ] && [ "$SKIP_UPDATE" = "1" ]; then
     SKIP_UPDATE=0
 fi
 
+# The cluster's downloads can be slow: on 2026-12-22 from 06:30 UTC registry.npmjs.org and downloads.claude.ai gave
+# 175-350 KB/s, so the ~100 MB native-binary tarball of claude-code took about 5 min (8-66 s before), and a 300 s limit
+# killed 13 of 14 installs. npm also ignored the SIGTERM of `timeout` (a test hung on for 10 min). So each attempt may
+# take 20 min, is killed after that, and a failed attempt is tried again, 3 times in all (2026-11-11: 7 jobs lost to a
+# hung install).
+npm_install() {
+    local attempt
+    for attempt in 1 2 3; do
+        timeout --kill-after=30s 1200 npm install -g --prefix "$HOME/.local" --no-fund --no-audit "${PKG}@${REQUESTED_VERSION}" && return 0
+        echo "[update_agent_cli] install attempt ${attempt} of 3 failed" >&2
+        [ "$attempt" = 3 ] || sleep 30
+    done
+    return 1
+}
+
 UPDATE_STATUS="success"
 if [ "$SKIP_UPDATE" = "1" ]; then
     UPDATE_STATUS="skipped"
     echo "[update_agent_cli] POST_TRAIN_BENCH_SKIP_CLI_UPDATE set; using container's ${BIN}"
 else
     echo "[update_agent_cli] updating ${BIN} (${PKG}) to ${REQUESTED_VERSION} ..."
-    if ! timeout 300 npm install -g --prefix "$HOME/.local" --no-fund --no-audit "${PKG}@${REQUESTED_VERSION}"; then
+    if ! npm_install; then
         if [ -n "$PINNED_VERSION" ]; then
             echo "[update_agent_cli] ERROR: failed to install pinned ${PKG}@${PINNED_VERSION} (${VERSION_ENV})" >&2
             exit 1
