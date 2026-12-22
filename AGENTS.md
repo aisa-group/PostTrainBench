@@ -104,7 +104,9 @@ myagent-cli --model "$AGENT_CONFIG" "$PROMPT"
 
 **Required: `agents/<agent_name>/api_keys.json`** declares the third-party API keys the agent is
 allowed to receive, e.g. `{"allowed_api_keys": ["CODEX_API_KEY"]}` (use `[]` for subscription-auth
-agents like `codex_non_api`). `run_task.sh` passes ONLY these keys — plus any the benchmark
+agents like `codex_non_api`). An optional `"allowed_api_keys_by_config_prefix": {"<agent_config prefix>": [...]}` gives
+the models whose `agent_config` starts with a prefix their own key list instead (`claude_openrouter_max`: Opus 5.6 and
+Sonnet 5.6). `run_task.sh` passes ONLY these keys — plus any the benchmark
 requires — into the `-c --cleanenv` sandbox; every other provider key is never injected (so it is
 unset inside the sandbox). A missing `api_keys.json` is a hard error. See "API Key Provisioning"
 below. With the allowlist in place there is **no** need to `unset`/blank keys inside `solve.sh`.
@@ -121,6 +123,11 @@ OpenRouter's `anthropic` endpoint without fallbacks. `agent_config` takes Anthro
 `claude-fable-5-2[1m]`; OpenRouter maps them, also the Opus models of Claude Code's refusal fallback).
 `ENABLE_PROMPT_CACHING_1H=1` keeps the 1h cache TTL of subscription runs (an API key defaults to 5m). Verified on
 2026-11-10: OpenRouter's generation stats show `provider_name: Anthropic` and the CLI's cost equals OpenRouter's.
+Opus 5.6 (`claude-opus-5-6[1m]`) and Sonnet 5.6 (`claude-sonnet-5-6[1m]`) run on their own keys
+(`OPENROUTER_API_KEY_OPUS_56`, `OPENROUTER_API_KEY_SONNET_56`; `allowed_api_keys_by_config_prefix` in `api_keys.json`)
+and on claude-code 2.1.354 (pinned in `solve.sh`). Checked on 2026-12-22 with a logging proxy: Claude Code sends
+`output_config.effort: max`, adaptive thinking and `max_tokens` 128000 for both; the generation stats show
+`provider_name: Anthropic`.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
 with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`

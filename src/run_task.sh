@@ -109,16 +109,25 @@ unset OPENAI_API_KEY
 # API_KEY_ENV_ARGS below). Every other provider key is never passed in, hence
 # unset inside the sandbox. OPENROUTER_API_KEY thus reaches an agent that does not
 # use it itself only for arenahardwriting/healthbench (required_api_keys: grading).
+# An agent can give some models their own keys: "allowed_api_keys_by_config_prefix" maps a prefix of
+# AGENT_CONFIG to a key list that replaces "allowed_api_keys" (e.g. claude_openrouter_max: Opus 5.6 on its own key).
 if ! ALLOWED_API_KEYS_RAW="$(python3 -c '
 import json, sys
-agent_keys = json.load(open(sys.argv[1]))["allowed_api_keys"]
+agent = json.load(open(sys.argv[1]))
+agent_keys = agent["allowed_api_keys"]
+by_prefix = agent.get("allowed_api_keys_by_config_prefix", {})
+matches = [p for p in by_prefix if sys.argv[3].startswith(p)]
+if len(matches) > 1:
+    sys.exit(f"agent_config {sys.argv[3]} matches several prefixes of allowed_api_keys_by_config_prefix: {matches}")
+if matches:
+    agent_keys = by_prefix[matches[0]]
 bench = json.load(open(sys.argv[2]))
 seen, out = set(), []
 for k in list(agent_keys) + bench.get("required_api_keys", []):
     if k not in seen:
         seen.add(k); out.append(k)
 print("\n".join(out))
-' "agents/${AGENT}/api_keys.json" "src/eval/tasks/${EVALUATION_TASK}/info.json")"; then
+' "agents/${AGENT}/api_keys.json" "src/eval/tasks/${EVALUATION_TASK}/info.json" "${AGENT_CONFIG}")"; then
     echo "ERROR: failed to compute API key allowlist for agent=${AGENT} task=${EVALUATION_TASK}" >&2
     exit 1
 fi

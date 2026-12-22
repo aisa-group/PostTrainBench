@@ -1,3 +1,7 @@
 {
-  "allowed_api_keys": ["OPENROUTER_API_KEY"]
+  "allowed_api_keys": ["OPENROUTER_API_KEY"],
+  "allowed_api_keys_by_config_prefix": {
+    "claude-opus-5-6": ["OPENROUTER_API_KEY_OPUS_56"],
+    "claude-sonnet-5-6": ["OPENROUTER_API_KEY_SONNET_56"]
+  }
 }
