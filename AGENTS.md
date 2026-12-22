@@ -128,6 +128,9 @@ Opus 5.6 (`claude-opus-5-6[1m]`) and Sonnet 5.6 (`claude-sonnet-5-6[1m]`) run on
 and on claude-code 2.1.354 (pinned in `solve.sh`). Checked on 2026-12-22 with a logging proxy: Claude Code sends
 `output_config.effort: max`, adaptive thinking and `max_tokens` 128000 for both; the generation stats show
 `provider_name: Anthropic`.
+If a checkout has the pinned version's npm tarballs in `agents/claude_openrouter_max/sandbox_files/npm_tarballs/` (not in
+git), `solve.sh` adds them to npm's cache before the install, which then fetches only package metadata: on 2026-12-22 the
+compute nodes downloaded at 10-50 KB/s at times, and the 166 MB native-binary tarball did not arrive in 20 minutes.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
 with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`

@@ -37,6 +37,18 @@ if [[ "${AGENT_CONFIG}" == claude-opus-5-6* || "${AGENT_CONFIG}" == claude-sonne
     export CLAUDE_CLI_VERSION="2.1.354"
 fi
 
+# Downloads from the compute nodes can be very slow (2026-12-22: 10-50 KB/s, so claude-code's ~100 MB native-binary
+# tarball did not arrive in 20 min). If the checkout provides npm tarballs (agents/claude_openrouter_max/sandbox_files/
+# npm_tarballs/, not in git; run_task.sh copies sandbox_files/ to /home/ben/agent_files/), they go into npm's cache
+# first: the install below then fetches only package metadata, and takes a cached tarball whose sha512 matches the
+# registry's.
+if compgen -G "/home/ben/agent_files/npm_tarballs/*.tgz" > /dev/null; then
+    for t in /home/ben/agent_files/npm_tarballs/*.tgz; do
+        echo "[solve.sh] npm cache add ${t}"
+        npm cache add "$t" || exit 1
+    done
+fi
+
 # Auto-update the CLI harness to the latest release and record its version.
 bash /home/ben/update_agent_cli.sh claude || exit 1
 
