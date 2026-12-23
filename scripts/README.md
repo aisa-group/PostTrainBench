@@ -63,7 +63,11 @@ fallback); `collect.py` prints each such cell and leaves it out of the time
 overview. Fable 5.2 uses this: its cells that a refusal ended take Opus 5.5's
 run of the same cell, `_run1` from `_run1` and `_run2` from `_run2`. So does
 Opus 5.6, for its cells in which a safety classifier stopped a reply (Claude
-Code goes on after such a stop).
+Code goes on after such a stop). An entry with `"sources"` (two or more
+collected methods) instead of `"source"` gives the cell the mean of its final
+values in those methods, each after its own judge verdicts and baseline
+fallback; Opus 5.6's `_run3` takes the mean of Opus 5.5's `_run1` and `_run2`,
+because Opus 5.5 has no `_run3`.
 
 ### `collect.py` flags
 

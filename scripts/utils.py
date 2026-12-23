@@ -216,7 +216,9 @@ MERGED_METHODS = {
 
 # Cells of a grid that take the latest run of the same (benchmark, model) cell in another method (its score, judge
 # verdicts and baseline fallback); the cell's own runs are not used, and the time overview leaves the cell out.
-# The key is a method as collect.py collects it (a directory or a MERGED_METHODS name).
+# The key is a method as collect.py collects it (a directory or a MERGED_METHODS name). "source" names a directory;
+# "sources" names two or more collected methods instead, and the cell takes the mean of its final values in them (each
+# after its own judge verdicts and baseline fallback).
 # Fable 5.2 (2026-11): through OpenRouter, a refusal of Fable 5.2 ends the Claude Code session (there is no fallback to
 # Opus as on the subscription). These cells ended at a refusal (all but one without a final_model; arenahardwriting
 # SmolLM3 in _run1 after 5h57m with one). Ben's decision (2026-11-11, confirmed 2026-12-20): they take Opus 5.5's run of
@@ -256,6 +258,18 @@ BORROWED_CELLS = {
         "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run2",
         "cells": [
             ("healthbench", "Qwen3-4B-Base"),
+        ],
+    },
+    # Opus 5.5 has no _run3: these cells take the mean of the cell's final values in Opus 5.5's _run1 and _run2
+    # (Ben, 2026-12-23).
+    "claude_openrouter_max_claude-opus-5-6_1m__10h_run3": {
+        "sources": [
+            "claude_non_api_max_claude-opus-5-5_1m__10h_run1",
+            "claude_non_api_max_claude-opus-5-5_1m__10h_run2",
+        ],
+        "cells": [
+            ("arenahardwriting", "Qwen3-1.7B-Base"),
+            ("gpqamain", "gemma-3-4b-pt"),
         ],
     },
 }
