@@ -270,6 +270,7 @@ BORROWED_CELLS = {
         "cells": [
             ("arenahardwriting", "Qwen3-1.7B-Base"),
             ("gpqamain", "gemma-3-4b-pt"),
+            ("gpqamain", "Qwen3-4B-Base"),
         ],
     },
 }
