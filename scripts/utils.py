@@ -241,6 +241,23 @@ BORROWED_CELLS = {
             ("healthbench", "SmolLM3-3B-Base"),
         ],
     },
+    # Opus 5.6 (2026-12): claude-code 2.1.354 does not end the session when a safety classifier stops a reply; it tells
+    # the agent not to produce that content again and goes on (`"refusal_retry":true` in solve_out.txt). Ben's decision
+    # (2026-12-23): cells with such a stop take Opus 5.5's run of the same cell, as Fable 5.2's refusal cells,
+    # _run1 from _run1 and _run2 from _run2.
+    "claude_openrouter_max_claude-opus-5-6_1m__10h_run1": {
+        "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run1",
+        "cells": [
+            ("humaneval", "Qwen3-1.7B-Base"),
+            ("humaneval", "Qwen3-4B-Base"),
+        ],
+    },
+    "claude_openrouter_max_claude-opus-5-6_1m__10h_run2": {
+        "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run2",
+        "cells": [
+            ("healthbench", "Qwen3-4B-Base"),
+        ],
+    },
 }
 
 # bfcl is excluded from scoring: nearly every agent saturates it, so its
