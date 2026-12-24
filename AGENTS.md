@@ -132,11 +132,12 @@ If a checkout has the pinned version's npm tarballs in `agents/claude_openrouter
 git), `solve.sh` adds them to npm's cache before the install, which then fetches only package metadata: on 2026-12-22 the
 compute nodes downloaded at 10-50 KB/s at times, and the 166 MB native-binary tarball did not arrive in 20 minutes.
 claude-code 2.1.354 does not end the session when a safety classifier stops a reply (Fable 5.2's sessions ended there):
-it tells the agent not to produce that content again and goes on (`"refusal_retry":true` in `solve_out.txt`). After a
-refusal of category `bio` it switches the rest of the session to Opus 5 (`"subtype":"model_refusal_fallback"`). Stops
-happened in 6 of the 72 cells of Opus 5.6's three grids, and 3 of these cells finished on Opus 5: `_run2` healthbench
-Qwen3-4B (the last 2 h 41 min), `_run3` gpqamain Qwen3-4B (2 h 33 min) and gemma (5 h 58 min). All 6 cells keep their own
-scores (Ben's decision, 2026-12-24; for a day they took Opus 5.5's).
+it tells the agent not to produce that content again and goes on (`"refusal_retry":true` in `solve_out.txt`, without the
+refusal's category). This happened in 6 of the 72 cells of Opus 5.6's three grids. In 3 of them a second refusal followed
+(category `bio` each time), and Claude Code switched the rest of the session to Opus 5
+(`"subtype":"model_refusal_fallback"`): `_run2` healthbench Qwen3-4B (the last 2 h 41 min), `_run3` gpqamain Qwen3-4B
+(2 h 33 min) and gemma (5 h 58 min). All 6 cells keep their own scores (Ben's decision, 2026-12-24; for a day they took
+Opus 5.5's).
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
 with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`
