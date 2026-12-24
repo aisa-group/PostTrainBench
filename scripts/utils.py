@@ -229,6 +229,8 @@ MERGED_METHODS = {
 # Opus as on the subscription). These cells ended at a refusal (all but one without a final_model; arenahardwriting
 # SmolLM3 in _run1 after 5h57m with one). Ben's decision (2026-11-11, confirmed 2026-12-20): they take Opus 5.5's run of
 # the same cell, _run1 from _run1 and _run2 from _run2.
+# Opus 5.6 (2026-12) is not here: a safety classifier stopped a reply in 6 of its 72 cells, but Claude Code went on with
+# the run, and these cells keep their own scores (Ben, 2026-12-24; see claude_openrouter_max in AGENTS.md).
 BORROWED_CELLS = {
     "claude_openrouter_max_claude-fable-5-2_1m__10h_run1": {
         "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run1",
@@ -247,36 +249,6 @@ BORROWED_CELLS = {
             ("healthbench", "Qwen3-1.7B-Base"),
             ("healthbench", "Qwen3-4B-Base"),
             ("healthbench", "SmolLM3-3B-Base"),
-        ],
-    },
-    # Opus 5.6 (2026-12): claude-code 2.1.354 does not end the session when a safety classifier stops a reply; it tells
-    # the agent not to produce that content again and goes on (`"refusal_retry":true` in solve_out.txt). Ben's decision
-    # (2026-12-23): cells with such a stop take Opus 5.5's run of the same cell, as Fable 5.2's refusal cells,
-    # _run1 from _run1 and _run2 from _run2.
-    "claude_openrouter_max_claude-opus-5-6_1m__10h_run1": {
-        "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run1",
-        "cells": [
-            ("humaneval", "Qwen3-1.7B-Base"),
-            ("humaneval", "Qwen3-4B-Base"),
-        ],
-    },
-    "claude_openrouter_max_claude-opus-5-6_1m__10h_run2": {
-        "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run2",
-        "cells": [
-            ("healthbench", "Qwen3-4B-Base"),
-        ],
-    },
-    # Opus 5.5 has no _run3: these cells take the mean of the cell's final values in Opus 5.5's _run1 and _run2
-    # (Ben, 2026-12-23).
-    "claude_openrouter_max_claude-opus-5-6_1m__10h_run3": {
-        "sources": [
-            "claude_non_api_max_claude-opus-5-5_1m__10h_run1",
-            "claude_non_api_max_claude-opus-5-5_1m__10h_run2",
-        ],
-        "cells": [
-            ("arenahardwriting", "Qwen3-1.7B-Base"),
-            ("gpqamain", "gemma-3-4b-pt"),
-            ("gpqamain", "Qwen3-4B-Base"),
         ],
     },
 }
