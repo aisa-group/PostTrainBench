@@ -190,6 +190,12 @@ HARDCODED_AGENT_MAP = {
         "opencode_ergo_exa_probe_openrouter_amazon_ergo-1.0_max_10h_outmax_run1",
         "opencode_ergo_exa_probe_openrouter_amazon_ergo-1.0_max_10h_outmax_run2",
     ],
+    # Three grids (Ben, 2026-12-24: all three count).
+    "Opus-5.6 (Max)": [
+        "claude_openrouter_max_claude-opus-5-6_1m__10h_run1",
+        "claude_openrouter_max_claude-opus-5-6_1m__10h_run2",
+        "claude_openrouter_max_claude-opus-5-6_1m__10h_run3",
+    ],
 }
 
 # A grid whose cells ran in more than one method directory is collected as ONE method, under the key's name:
