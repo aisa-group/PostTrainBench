@@ -15,6 +15,9 @@ import json
 from pathlib import Path
 from typing import Optional
 
+# Prefix that src/utils/timestamp_lines.py puts before every line of solve_out.txt.
+TIMESTAMP_PREFIX_RE = re.compile(r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] ")
+
 
 def get_results_dir() -> str:
     return os.environ.get("POST_TRAIN_BENCH_RESULTS_DIR", "results")
@@ -22,29 +25,43 @@ def get_results_dir() -> str:
 
 def extract_cost_from_file(solve_out_path: Path) -> Optional[float]:
     """
-    Extract total_cost_usd from solve_out.txt file.
+    Extract the total cost in USD from a solve_out.txt file.
 
-    Looks for a JSON line with "type":"result" and extracts total_cost_usd.
+    Claude Code writes a "type":"result" event at the end of every turn, and a
+    run has several of them when background tasks wake the agent up again. Their
+    total_cost_usd is a running total, so the last one is the cost of the run.
+    If the total drops, a new claude process started counting from zero, and
+    the total reached before the drop is added.
+
+    Events are matched on the parsed JSON, not on the raw text: newer CLI
+    versions do not write "type" as the first key.
+
     Returns None if cost cannot be extracted (trace cut, file missing, etc.).
     """
     if not solve_out_path.exists():
         return None
 
-    try:
-        content = solve_out_path.read_text()
-        # Find the result line
-        match = re.search(r'\{"type":"result"[^\n]+', content)
-        if not match:
-            return None
+    finished = 0.0
+    current = None
+    with solve_out_path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if '"total_cost_usd"' not in line:
+                continue
+            try:
+                event = json.loads(TIMESTAMP_PREFIX_RE.sub("", line.strip()))
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "result":
+                continue
+            cost = event.get("total_cost_usd")
+            if cost is None:
+                continue
+            cost = float(cost)
+            if current is not None and cost < current:
+                finished += current
+            current = cost
 
-        result_line = match.group(0)
-        data = json.loads(result_line)
-        cost = data.get("total_cost_usd")
-        if cost is not None:
-            return float(cost)
-        return None
-    except Exception:
-        return None
+    return None if current is None else finished + current
 
 
 def is_claude_method(method_name: str) -> bool:
