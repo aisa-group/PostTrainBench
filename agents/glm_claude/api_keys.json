@@ -1,0 +1,8 @@
+{
+  "allowed_api_keys": ["ZAI_API_KEY"],
+  "allowed_api_keys_by_config_prefix": {
+    "glm-x-preview": ["GLMX_API_KEY"],
+    "glm-5.2": ["GLMX_API_KEY"],
+    "glm-5.3": ["GLMX_API_KEY"]
+  }
+}

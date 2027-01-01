@@ -87,7 +87,7 @@ PostTrainBench/
    (`update: skipped`). To install an exact version instead of latest, set
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
-   `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 and
+   `solve.sh` (`claude_non_api_max`, `glm_claude`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 and
    GPT-6.3 models, `codex_non_api_persistent`)
    override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_glm54_exa` and `opencode_ergo_exa_probe` 1.19.6 unless `.env` sets one
    (`antigravity_neon` does not use the helper: its `solve.sh` downloads agy 1.5.25 and checks its sha512). A pin is strict: it overrides
@@ -115,7 +115,7 @@ Currently supported agents include: `antigravity_neon`, `claude`, `claude_non_ap
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_non_api_persistent`, `codex_openrouter_max`,
 `codexhigh`, `codexlow`,
 `cursor_cli`,
-`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
+`gemini`, `glm5`, `glm_claude`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
 
 `claude_openrouter_max` runs Claude Code at max effort, paid per token with `OPENROUTER_API_KEY` instead of a
 subscription: `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, and `CLAUDE_CODE_EXTRA_BODY` pins every request to
@@ -138,6 +138,20 @@ refusal's category). This happened in 6 of the 72 cells of Opus 5.6's three grid
 (`"subtype":"model_refusal_fallback"`): `_run2` healthbench Qwen3-4B (the last 2 h 41 min), `_run3` gpqamain Qwen3-4B
 (2 h 33 min) and gemma (5 h 58 min). All 6 cells keep their own scores (Ben's decision, 2026-12-24; for a day they took
 Opus 5.5's).
+
+`glm_claude` runs Z.ai's GLM models in Claude Code at max effort, over Z.ai's Anthropic-compatible API. `glm-x-preview`,
+GLM 5.2 and GLM 5.3 use `GLMX_API_KEY`, newer models `ZAI_API_KEY` and claude-code 2.1.358 (pinned in `solve.sh`).
+Until 2026-12-31 this agent was named `glmx`, and the result dirs of GLM 5.2, 5.3 and 5.3 Flash keep that name.
+**An agent that runs Claude Code needs `claude` in its name**: `get_prompt.py` adds "You are running in a non-interactive
+mode. So make sure every process you are running finishes before you write your last message." only for such names, and
+`parse_trace.py` picks the parser by it. The `glmx` runs had neither (`glm5` and `qwen3max` have the same gap). Without
+the line, an agent may end its turns while its training runs in the background and rely on `claude -p` to wait for it
+(which works: a gsm8k run ended 91 turns and finished normally).
+An agent's own code can end its CLI: the humaneval trial of 2026-12-30 (Qwen3-4B, no `final_model`) ran its RL rollouts
+without PID isolation, and one solution to a `terminate_process` problem sent SIGINT to the PIDs of the test cases (109,
+111, ...). Claude Code was PID 108, 109 is one of its threads, and a signal to a thread ID reaches the whole process.
+Replay: `git_ignored/2026-12-31/glm_claude/sigint_repro/`. The `exit_code` in `output.log` does not show such an end: it
+is that of `timestamp_lines.py`, the last command of the pipe.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
 with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`
