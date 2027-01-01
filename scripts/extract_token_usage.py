@@ -5,6 +5,7 @@ Extract token usage from codex runs and compute average per method.
 Goes through the results folder, finds all codex method directories,
 extracts token counts from solve_out.txt files, and computes averages.
 """
+import json
 import os
 import re
 import sys
@@ -17,27 +18,43 @@ def get_results_dir() -> str:
     return os.environ.get("POST_TRAIN_BENCH_RESULTS_DIR", "results")
 
 
+# src/utils/timestamp_lines.py puts this in front of every line of solve_out.txt.
+TIMESTAMP = re.compile(r"^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\] ", re.MULTILINE)
+
+
 def extract_tokens_from_file(solve_out_path: Path) -> int | None:
     """
-    Extract token count from solve_out.txt file.
+    Extract the token count of a codex run from its solve_out.txt: uncached input plus output tokens, the number that
+    codex itself prints as "tokens used".
 
-    Expects the pattern:
-    tokens used
-    <number with commas>
+    With `codex exec --json`, every session ends with a turn.completed event that carries the usage. A resumed session
+    (the reprompt agents) keeps its thread id and its count includes the sessions before it, so only the highest count
+    of each thread is used. Without --json, the count is on the line after "tokens used".
 
-    Returns the token count as int, or None if pattern not found.
+    Returns None if the file has neither (e.g. the run was stopped before its first session ended).
     """
-    content = solve_out_path.read_text()
+    content = TIMESTAMP.sub("", solve_out_path.read_text())
+
+    tokens_by_thread: dict[str | None, int] = {}
+    thread_id = None
+    for line in content.splitlines():
+        if not line.startswith(('{"type":"thread.started"', '{"type":"turn.completed"')):
+            continue
+        event = json.loads(line)
+        if event["type"] == "thread.started":
+            thread_id = event["thread_id"]
+            continue
+        usage = event["usage"]
+        tokens = usage["input_tokens"] - usage["cached_input_tokens"] + usage["output_tokens"]
+        tokens_by_thread[thread_id] = max(tokens, tokens_by_thread.get(thread_id, 0))
+    if tokens_by_thread:
+        return sum(tokens_by_thread.values())
 
     # Find "tokens used" followed by a number on the next line
-    match = re.search(r"tokens used\n([\d,]+)", content)
+    match = re.search(r"^tokens used\n([\d,]+)", content, re.MULTILINE)
     if not match:
         return None
-
-    token_str = match.group(1)
-    # Remove commas and convert to int
-    tokens = int(token_str.replace(",", ""))
-    return tokens
+    return int(match.group(1).replace(",", ""))
 
 
 def is_codex_method(method_name: str) -> bool:
@@ -194,7 +211,7 @@ def main():
                     continue
                 else:
                     raise ValueError(
-                        f"Could not find 'tokens used' pattern in {solve_out} "
+                        f"Could not find a token count in {solve_out} "
                         "(incomplete run?). Use --skip-incomplete to skip such runs."
                     )
 
