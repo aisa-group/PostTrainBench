@@ -42,7 +42,7 @@
 # `latest` is resolved with `npm view` once, at launch, so every task of a sweep runs
 # the same version; the result is always passed to harbor as --ak version=<x.y.z> and
 # recorded in result.json (agent_info.version -> cli_version.txt on export). condor's
-# per-model pins in agents/*/solve.sh (claude_non_api_max, glmx) are not mirrored.
+# per-model pins in agents/*/solve.sh (claude_non_api_max, glm_claude) are not mirrored.
 #
 # Agent launch parity with PostTrainBench v1.1 agents/claude*/solve.sh:
 #   - effort: CLAUDE_CODE_EFFORT_LEVEL=high by default (harbor: --ak reasoning_effort)

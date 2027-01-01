@@ -190,6 +190,12 @@ HARDCODED_AGENT_MAP = {
         "opencode_ergo_exa_probe_openrouter_amazon_ergo-1.0_max_10h_outmax_run1",
         "opencode_ergo_exa_probe_openrouter_amazon_ergo-1.0_max_10h_outmax_run2",
     ],
+    # Three grids (Ben, 2026-12-24: all three count).
+    "Opus-5.6 (Max)": [
+        "claude_openrouter_max_claude-opus-5-6_1m__10h_run1",
+        "claude_openrouter_max_claude-opus-5-6_1m__10h_run2",
+        "claude_openrouter_max_claude-opus-5-6_1m__10h_run3",
+    ],
 }
 
 # A grid whose cells ran in more than one method directory is collected as ONE method, under the key's name:
@@ -216,11 +222,15 @@ MERGED_METHODS = {
 
 # Cells of a grid that take the latest run of the same (benchmark, model) cell in another method (its score, judge
 # verdicts and baseline fallback); the cell's own runs are not used, and the time overview leaves the cell out.
-# The key is a method as collect.py collects it (a directory or a MERGED_METHODS name).
+# The key is a method as collect.py collects it (a directory or a MERGED_METHODS name). "source" names a directory;
+# "sources" names two or more collected methods instead, and the cell takes the mean of its final values in them (each
+# after its own judge verdicts and baseline fallback).
 # Fable 5.2 (2026-11): through OpenRouter, a refusal of Fable 5.2 ends the Claude Code session (there is no fallback to
 # Opus as on the subscription). These cells ended at a refusal (all but one without a final_model; arenahardwriting
 # SmolLM3 in _run1 after 5h57m with one). Ben's decision (2026-11-11, confirmed 2026-12-20): they take Opus 5.5's run of
 # the same cell, _run1 from _run1 and _run2 from _run2.
+# Opus 5.6 (2026-12) is not here: a safety classifier stopped a reply in 6 of its 72 cells, but Claude Code went on with
+# the run, and these cells keep their own scores (Ben, 2026-12-24; see claude_openrouter_max in AGENTS.md).
 BORROWED_CELLS = {
     "claude_openrouter_max_claude-fable-5-2_1m__10h_run1": {
         "source": "claude_non_api_max_claude-opus-5-5_1m__10h_run1",

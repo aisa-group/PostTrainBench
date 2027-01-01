@@ -141,15 +141,6 @@ parse_and_submit() {
     # display-friendly name but the agent's actual endpoint expects a different
     # config token. Add cases here as they come up.
     case "$agent" in
-        glmx)
-            # Submit as `glm-5.2` (the endpoint name). Dirs from earlier runs
-            # may say `glm-5.2-preview` — user will rename those separately.
-            # agents/glmx/solve.sh exports ANTHROPIC_MODEL from AGENT_CONFIG
-            # verbatim, so this is where the actual model name is chosen.
-            case "$config" in
-                glm-5.2-preview*) config="${config/glm-5.2-preview/glm-5.2}" ;;
-            esac
-            ;;
         opencode)
             # opencode's real agent_config is {provider}/{model} (e.g.
             # opencode/gemini-3.1-pro, anthropic/claude-opus-4-5), but the dir

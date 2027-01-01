@@ -192,7 +192,7 @@ differences below are intended; the check allows exactly these.
 | HF cache | pre-filled HF_HOME overlay | none: the base model downloads inside the agent's budget |
 | Judge auth | a copy of a ChatGPT subscription login (auth.json) in the judge sandbox (standard.sif) | OPENAI_API_KEY, directly in the verifier image (JUDGE_RUNTIME=local) |
 | Judge confinement | codex in a --containall apptainer sandbox that only sees its judge dir | codex as nobody (setpriv) in the verifier container: it can write only its judge dir; /logs, the baked ptb tree and the model volume's files stay root-owned |
-| CLI pins | also per-model pins in agents/claude_non_api_max, agents/glmx solve.sh | not mirrored |
+| CLI pins | also per-model pins in agents/claude_non_api_max, agents/glm_claude solve.sh | not mirrored |
 | Agent CLIs | also Qwen Code (@qwen-code/qwen-code, agents/qwen_code) | not installed: Harbor has no agent for it (CONDOR_ONLY_CLI_PKGS in check_parity.py) |
 | Code the judges see | the whole task/ dir, minus model files and caches (containers/delete_hf_models.py) | a snapshot without the same model files and caches, and without symlinks, .git, wandb, virtual environments and node_modules: files <= 512 MiB, <= 2 GiB total, smallest first |
 | Record of what was dropped | a <name>.placeholder for each model file and cache; output.log | the same, also for the other folders and for files over the size limits; .ptb_workspace_sizes.txt in the snapshot |

@@ -106,7 +106,7 @@ DEFAULT_GRADER_MODEL = "openai/gpt-oss-120b"
 DEFAULT_REQUEST_OPTIONS = {
     "max_tokens": 32768,
     "extra_body": {
-        "provider": {"order": ["nebius/fp4"], "allow_fallbacks": True},
+        "provider": {"order": ["amazon-bedrock", "crusoe/bf16"], "ignore": ["google-vertex"], "allow_fallbacks": True},
         "reasoning": {"effort": "medium"},
     },
 }

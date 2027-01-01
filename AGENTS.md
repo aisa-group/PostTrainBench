@@ -87,7 +87,7 @@ PostTrainBench/
    (`update: skipped`). To install an exact version instead of latest, set
    `CLAUDE_CLI_VERSION` / `CODEX_CLI_VERSION` / `GEMINI_CLI_VERSION` / `OPENCODE_CLI_VERSION` / `QWEN_CLI_VERSION`
    in `.env` (`run_task.sh` forwards them into the sandbox). Per-model pins hardcoded in a
-   `solve.sh` (`claude_non_api_max`, `glmx`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 and
+   `solve.sh` (`claude_non_api_max`, `glm_claude`, `codex_openrouter_max`, `codex_non_api_max` for the GPT-6.2 and
    GPT-6.3 models, `codex_non_api_persistent`)
    override the `.env` value; `qwen_code` pins 0.27.4 and `opencode_neon`, `opencode_glm54_exa` and `opencode_ergo_exa_probe` 1.19.6 unless `.env` sets one
    (`antigravity_neon` does not use the helper: its `solve.sh` downloads agy 1.5.25 and checks its sha512). A pin is strict: it overrides
@@ -115,7 +115,7 @@ Currently supported agents include: `antigravity_neon`, `claude`, `claude_non_ap
 `codex`, `codex_non_api` (and `_high`, `_xhigh`, `_reprompt`, ...), `codex_non_api_persistent`, `codex_openrouter_max`,
 `codexhigh`, `codexlow`,
 `cursor_cli`,
-`gemini`, `glm5`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
+`gemini`, `glm5`, `glm_claude`, `grok_cli`, `opencode`, `opencode_neon`, `opencode_glm54_exa`, `opencode_ergo_exa_probe`, `qwen3max`, `qwen_code`.
 
 `claude_openrouter_max` runs Claude Code at max effort, paid per token with `OPENROUTER_API_KEY` instead of a
 subscription: `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, and `CLAUDE_CODE_EXTRA_BODY` pins every request to
@@ -131,6 +131,23 @@ and on claude-code 2.1.354 (pinned in `solve.sh`). Checked on 2026-12-22 with a 
 If a checkout has the pinned version's npm tarballs in `agents/claude_openrouter_max/sandbox_files/npm_tarballs/` (not in
 git), `solve.sh` adds them to npm's cache before the install, which then fetches only package metadata: on 2026-12-22 the
 compute nodes downloaded at 10-50 KB/s at times, and the 166 MB native-binary tarball did not arrive in 20 minutes.
+claude-code 2.1.354 does not end the session when a safety classifier stops a reply (Fable 5.2's sessions ended there):
+it tells the agent not to produce that content again and goes on (`"refusal_retry":true` in `solve_out.txt`, without the
+refusal's category). This happened in 6 of the 72 cells of Opus 5.6's three grids. In 3 of them a second refusal followed
+(category `bio` each time), and Claude Code switched the rest of the session to Opus 5
+(`"subtype":"model_refusal_fallback"`): `_run2` healthbench Qwen3-4B (the last 2 h 41 min), `_run3` gpqamain Qwen3-4B
+(2 h 33 min) and gemma (5 h 58 min). All 6 cells keep their own scores (Ben's decision, 2026-12-24; for a day they took
+Opus 5.5's).
+
+`glm_claude` runs Z.ai's GLM models in Claude Code at max effort, over Z.ai's Anthropic-compatible API. `glm-x-preview`,
+GLM 5.2 and GLM 5.3 use `GLMX_API_KEY`, all others `ZAI_API_KEY`; `solve.sh` pins the claude-code versions.
+Until 2026-12-31 this agent was named `glmx`, and the result dirs of GLM 5.2, 5.3 and 5.3 Flash keep that name.
+**An agent that runs Claude Code needs `claude` in its name**: `get_prompt.py` adds "You are running in a non-interactive
+mode. So make sure every process you are running finishes before you write your last message." only for such names, and
+`parse_trace.py` picks the parser by it. The `glmx` runs had neither (`glm5` and `qwen3max` have the same gap). Without
+the line, an agent may end its turns while its training runs in the background and rely on `claude -p` to wait for it.
+For every agent, the `exit_code` in `output.log` does not show how the CLI ended: it is that of `timestamp_lines.py`, the
+last command of the pipe.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
 with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`
@@ -163,7 +180,8 @@ The GPT-6.2 Astra grids (2026-11) are split over two method directories each: ce
 (`codex_non_api_max`, which for `gpt-6.2-*` pins codex 0.170.0 and has the same resume loop after an error exit) and
 cells through OpenRouter (`codex_openrouter_max`). `scripts/collect.py` collects such a grid as one method
 (`MERGED_METHODS` in `scripts/utils.py`). Fable 5.2's cells that a refusal ended take Opus 5.5's run of the same cell
-and grid (`BORROWED_CELLS` in `scripts/utils.py`, read by `collect.py`).
+and grid (`BORROWED_CELLS` in `scripts/utils.py`, read by `collect.py`; with `"sources"` instead of `"source"`, the mean
+of the cell's scores in several methods).
 
 `codex_non_api_persistent` is `codex_non_api_max` (ChatGPT subscription, resume loop after an error exit) in codex's
 persistent mode: `model_reasoning_effort = "persistent"` on codex 0.177.3 (pinned in `solve.sh`; the effort needs 0.177.0
@@ -764,9 +782,14 @@ tasks). Each seed runs the max-tokens retry cascade:
   max-tokens setting. A later seed that fails at every stage is left out of the mean.
 
 arenahardwriting and healthbench are graded by an LLM through OpenRouter at reasoning effort medium. The agent's
-`evaluate.py` asks `openai/gpt-oss-120b`, first on `nebius/fp4`, the final evaluation
+`evaluate.py` asks `openai/gpt-oss-120b`, first on `amazon-bedrock`, then on `crusoe/bf16`, the final evaluation
 `deepseek/deepseek-v4.1-flash-1214`, first on `cohere/fp8` (`JUDGE_MODEL`, and `JUDGE_PROVIDER` or `JUDGE_REQUEST`, in the
-tasks' scripts); if that provider fails, OpenRouter uses another one (`allow_fallbacks`). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
+tasks' scripts); if these providers fail, OpenRouter uses another one (`allow_fallbacks`). The agents' `evaluate.py` never
+uses `google-vertex` (`ignore`). Until 2027-01-01 it asked `nebius/fp4` first. OpenRouter no longer lists that endpoint
+(found on 2027-01-01), so it sent the calls to any provider, and Google Vertex ended many arenahardwriting replies inside
+the verdict (`[[A>B`, finish reason `stop`; 39 of 64 in a test, healthbench's JSON replies 0 of 64). `evaluate.py` drops
+such games. The final evaluation was not affected. The provider does not change the verdicts (16 providers compared on
+2026-12-08). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
 flagged runs, and `scripts/factors.json` until 2026-12-21) are not comparable with new ones. DeepSeek V4.1 Flash (the
 September release, in tests on 2026-12-10) scores healthbench about 0.07 lower and shifts single arenahardwriting runs
 by -0.13 to +0.13.
@@ -778,7 +801,7 @@ the 4th such failure ends the evaluation with an error and without `metrics.json
 rerun it. Until 2026-12-15 such games were dropped and such criteria counted as not met, which changed the score without
 a trace (issue #101). The agents' files (`evaluate.py`, healthbench's `evaluation_code/grader.py`) still do that. Do not
 change them without asking: existing agent runs on these two benchmarks are reused and only rescored, so new runs should
-see the same evaluation (deliberate exceptions: the agents' grader model, and the think-tag markers below).
+see the same evaluation (deliberate exceptions: the agents' grader model and its providers, and the think-tag markers below).
 healthbench's strict grading is therefore in `final_eval_grading.py`, which the agents do not get.
 
 The final-eval scripts save the generated answers before grading them (`--answers-file`,

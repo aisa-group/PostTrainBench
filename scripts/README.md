@@ -61,7 +61,11 @@ search (`opencode_glm54`), 21 with it (`opencode_glm54_exa`).
 the same cell in another method (its score, judge verdicts and baseline
 fallback); `collect.py` prints each such cell and leaves it out of the time
 overview. Fable 5.2 uses this: its cells that a refusal ended take Opus 5.5's
-run of the same cell, `_run1` from `_run1` and `_run2` from `_run2`.
+run of the same cell, `_run1` from `_run1` and `_run2` from `_run2`. An entry
+with `"sources"` (two or more collected methods) instead of `"source"` gives the
+cell the mean of its final values in those methods, each after its own judge
+verdicts and baseline fallback. Opus 5.6's cells in which a safety classifier
+stopped a reply keep their own scores (Claude Code goes on after such a stop).
 
 ### `collect.py` flags
 

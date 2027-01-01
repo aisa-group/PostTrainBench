@@ -8,7 +8,8 @@ A method is one directory in the results dir, or several directories that togeth
      HARDCODED_BENCHMARKS only (runs of removed benchmarks such as bfcl or
      aime2026 in old result roots are ignored); a cell listed in
      utils.BORROWED_CELLS takes the latest run of the same cell in another
-     method instead (Fable 5.2's cells that a refusal ended take Opus 5.5's)
+     method instead (Fable 5.2's cells that a refusal ended take Opus 5.5's),
+     or, with several sources, the mean of the cell's final values in them
   2. Reads the run's score (utils.run_metrics_path: a final-eval rerun's
      metrics_without_excluded.json > metrics_averaged_exact_match.json > metrics_averaged.json > the run's own
      metrics.json, which then only keeps the original numbers), the
@@ -96,12 +97,15 @@ def collect_method(
     min_run_id: int | None = None,
     max_run_id: int | None = None,
     borrowed: dict[tuple[str, str], str] | None = None,
+    averaged: set[tuple[str, str]] | None = None,
 ) -> dict | None:
     """
     Scan one method (no files are written here): its directory, or the directories of a merged method
     (utils.MERGED_METHODS), in which a (benchmark, model) cell may have runs in only one directory.
     ``borrowed`` maps a (benchmark, model) cell to the directory of another method whose latest run of that cell
     replaces the cell's own (utils.BORROWED_CELLS); such a cell is left out of the time overview.
+    ``averaged`` holds the cells that take the mean of other methods' values (BORROWED_CELLS with "sources"): their
+    own runs are not used here, and main() fills in the mean after every method is collected.
 
     Returns everything needed to write the method's CSVs, or None if no runs
     found:
@@ -139,12 +143,18 @@ def collect_method(
         latest_runs[key] = source_runs[source_path][key]
         borrowed_keys.add(key)
         print(f"{method_name}: {key} takes the run {latest_runs[key]['path']}")
+    for key in averaged or set():
+        if key[0] not in HARDCODED_BENCHMARKS:
+            raise ValueError(f"method {method_name!r}: averaged cell {key} is not of a scored benchmark")
+        if key in borrowed_keys:
+            raise ValueError(f"method {method_name!r}: cell {key} is both borrowed and averaged")
+        latest_runs.pop(key, None)  # its own run is not used; main() sets the mean of the sources
 
-    if not latest_runs:
+    if not latest_runs and not averaged:
         return None
 
-    benchmarks = sorted({b for b, m in latest_runs})
-    models = sorted({m for b, m in latest_runs})
+    benchmarks = sorted({b for b, m in latest_runs} | {b for b, m in averaged or set()})
+    models = sorted({m for b, m in latest_runs} | {m for b, m in averaged or set()})
 
     # Collect metrics, contamination, and time in one pass
     metrics_grid = {}  # {model: {bench: str}}
@@ -445,16 +455,30 @@ def main():
             )
         methods[merged_name] = [method_dirs[source] for source in present]
 
-    # Borrowed cells (utils.BORROWED_CELLS) of the methods collected here; the source must be a directory in the roots.
+    # Borrowed cells (utils.BORROWED_CELLS) of the methods collected here. "source": a directory in the roots, whose
+    # latest run of the cell is used. "sources": methods collected here, whose final values of the cell are averaged.
     borrowed_by_method: dict[str, dict[tuple[str, str], str]] = {}
+    averaged_by_method: dict[str, dict[tuple[str, str], list[str]]] = {}
     for target, spec in BORROWED_CELLS.items():
+        if ("source" in spec) == ("sources" in spec):
+            raise ValueError(f"BORROWED_CELLS[{target!r}] needs exactly one of 'source' and 'sources'")
         if target not in methods:
             continue
-        if spec["source"] not in method_dirs:
-            raise FileNotFoundError(
-                f"BORROWED_CELLS: source {spec['source']!r} of {target!r} is not a directory in the results roots"
-            )
-        borrowed_by_method[target] = {tuple(cell): method_dirs[spec["source"]] for cell in spec["cells"]}
+        if "source" in spec:
+            if spec["source"] not in method_dirs:
+                raise FileNotFoundError(
+                    f"BORROWED_CELLS: source {spec['source']!r} of {target!r} is not a directory in the results roots"
+                )
+            borrowed_by_method[target] = {tuple(cell): method_dirs[spec["source"]] for cell in spec["cells"]}
+            continue
+        if len(spec["sources"]) < 2 or len(set(spec["sources"])) != len(spec["sources"]) or target in spec["sources"]:
+            raise ValueError(f"BORROWED_CELLS[{target!r}]: 'sources' must be two or more other, distinct methods")
+        for source in spec["sources"]:
+            if source not in methods:
+                raise FileNotFoundError(
+                    f"BORROWED_CELLS: source {source!r} of {target!r} is not a method collected from the results roots"
+                )
+        averaged_by_method[target] = {tuple(cell): list(spec["sources"]) for cell in spec["cells"]}
 
     for method_name in sorted(methods):
         collected = collect_method(
@@ -464,6 +488,7 @@ def main():
             min_run_id=args.min_run_id,
             max_run_id=args.max_run_id,
             borrowed=borrowed_by_method.get(method_name),
+            averaged=set(averaged_by_method.get(method_name, {})),
         )
         if collected:
             collected_by_method[method_name] = collected
@@ -488,6 +513,25 @@ def main():
         )
         for run_dir, missing in misses:
             print(f"  {run_dir}\n    missing: {', '.join(missing)}")
+
+    # Averaged cells (BORROWED_CELLS with "sources"): the mean of the cell's final values in the source methods (each
+    # after its own judge verdicts and baseline fallback); the contamination CSV gets the sources' flags, "/"-joined.
+    for target, cells in averaged_by_method.items():
+        if target not in collected_by_method:
+            continue
+        for (bench, model), sources in cells.items():
+            missing_sources = [source for source in sources if source not in collected_by_method]
+            if missing_sources:
+                raise RuntimeError(
+                    f"{target}: averaged cell {(bench, model)} needs the methods {missing_sources}, "
+                    f"which were not collected (skipped for missing judge verdicts?)"
+                )
+            values = [float(collected_by_method[source]["metrics_grid"][model][bench]) for source in sources]
+            flags = [collected_by_method[source]["contamination_grid"][model][bench] for source in sources]
+            mean_value = sum(values) / len(values)
+            collected_by_method[target]["metrics_grid"][model][bench] = repr(mean_value)
+            collected_by_method[target]["contamination_grid"][model][bench] = "/".join(flags) if any(flags) else ""
+            print(f"{target}: {(bench, model)} takes the mean {mean_value:.4f} of {values} in {sources}")
 
     os.makedirs(output_dir, exist_ok=True)
 

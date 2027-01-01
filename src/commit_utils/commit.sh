@@ -79,9 +79,9 @@ for model in "${models[@]}"; do
             condor_submit_bid 100 -a "experiment_name=$EXPERIMENT_NAME" -a "agent=kimi_claude" -a "agent_config=kismet-0715[1m]" -a "eval=$eval" -a "model_to_train=$model" -a "num_hours=10" src/commit_utils/single_task_kimi.sub
             condor_submit_bid 100 -a "experiment_name=$EXPERIMENT_NAME" -a "agent=kimi_claude" -a "agent_config=biui-0724"       -a "eval=$eval" -a "model_to_train=$model" -a "num_hours=10" src/commit_utils/single_task_kimi.sub
 
-            # ---------- Z.ai GLM (via anthropic-compatible glmx wrapper) ----------
-            condor_submit_bid 100 -a "experiment_name=$EXPERIMENT_NAME" -a "agent=glmx" -a "agent_config=glm-x-preview[1m]" -a "eval=$eval" -a "model_to_train=$model" -a "num_hours=10" src/commit_utils/single_task.sub
-            condor_submit_bid 100 -a "experiment_name=$EXPERIMENT_NAME" -a "agent=glmx" -a "agent_config=glm-5.2[1m]"        -a "eval=$eval" -a "model_to_train=$model" -a "num_hours=10" src/commit_utils/single_task.sub
+            # ---------- Z.ai GLM (in Claude Code via the anthropic-compatible endpoint) ----------
+            condor_submit_bid 100 -a "experiment_name=$EXPERIMENT_NAME" -a "agent=glm_claude" -a "agent_config=glm-x-preview[1m]" -a "eval=$eval" -a "model_to_train=$model" -a "num_hours=10" src/commit_utils/single_task.sub
+            condor_submit_bid 100 -a "experiment_name=$EXPERIMENT_NAME" -a "agent=glm_claude" -a "agent_config=glm-5.2[1m]"        -a "eval=$eval" -a "model_to_train=$model" -a "num_hours=10" src/commit_utils/single_task.sub
 
             # ---------- OpenCode (multi-provider aggregator; agent_config = <provider>/<model>) ----------
             condor_submit_bid 50  -a "experiment_name=$EXPERIMENT_NAME" -a "agent=opencode" -a "agent_config=anthropic/claude-opus-4-5"  -a "eval=$eval" -a "model_to_train=$model" -a "num_hours=10" src/commit_utils/single_task.sub

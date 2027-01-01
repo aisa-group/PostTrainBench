@@ -42,11 +42,12 @@ VLLM_REQUEST_TIMEOUT = 300
 VLLM_GENERATION_RETRY = 3
 
 JUDGE_MODEL = "openai/gpt-oss-120b"  # OpenRouter model slug (provider-prefixed)
-# One OpenRouter provider endpoint gets every judge call first; OpenRouter uses another one if it fails.
+# The OpenRouter providers that get every judge call, in this order; OpenRouter uses another one if both fail, but never
+# google-vertex (as in arenahardwriting, where it ends many replies inside the verdict).
 JUDGE_REQUEST = {
     "max_tokens": 32768,
     "extra_body": {
-        "provider": {"order": ["nebius/fp4"], "allow_fallbacks": True},
+        "provider": {"order": ["amazon-bedrock", "crusoe/bf16"], "ignore": ["google-vertex"], "allow_fallbacks": True},
         "reasoning": {"effort": "medium"},
     },
 }
