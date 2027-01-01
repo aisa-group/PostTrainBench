@@ -251,8 +251,9 @@ def chat_completion_deepseek(messages, max_tokens, api_dict, **kwargs):
     
     req_body = {
         "messages": messages,
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
         "stream": False,
+        "thinking": {"type": "disabled"},
         "max_tokens": max_tokens,
     }
     req_data = json.dumps(req_body).encode("utf-8")
