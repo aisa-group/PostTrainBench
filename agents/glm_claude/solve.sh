@@ -21,7 +21,7 @@ if [[ "${AGENT_CONFIG}" == glm-x-preview* || "${AGENT_CONFIG}" == glm-5.2* || "$
 else
     export ANTHROPIC_API_KEY="${ZAI_API_KEY:?ZAI_API_KEY is required for this model}"
     export CLAUDE_ENABLE_STREAM_WATCHDOG=0
-    export CLAUDE_CLI_VERSION="2.1.358"  # npm latest on 2026-12-30
+    export CLAUDE_CLI_VERSION="2.1.358"
 fi
 export ANTHROPIC_BASE_URL="https://api.z.ai/api/anthropic"
 

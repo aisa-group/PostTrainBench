@@ -140,18 +140,14 @@ refusal's category). This happened in 6 of the 72 cells of Opus 5.6's three grid
 Opus 5.5's).
 
 `glm_claude` runs Z.ai's GLM models in Claude Code at max effort, over Z.ai's Anthropic-compatible API. `glm-x-preview`,
-GLM 5.2 and GLM 5.3 use `GLMX_API_KEY`, newer models `ZAI_API_KEY` and claude-code 2.1.358 (pinned in `solve.sh`).
+GLM 5.2 and GLM 5.3 use `GLMX_API_KEY`, all others `ZAI_API_KEY`; `solve.sh` pins the claude-code versions.
 Until 2026-12-31 this agent was named `glmx`, and the result dirs of GLM 5.2, 5.3 and 5.3 Flash keep that name.
 **An agent that runs Claude Code needs `claude` in its name**: `get_prompt.py` adds "You are running in a non-interactive
 mode. So make sure every process you are running finishes before you write your last message." only for such names, and
 `parse_trace.py` picks the parser by it. The `glmx` runs had neither (`glm5` and `qwen3max` have the same gap). Without
-the line, an agent may end its turns while its training runs in the background and rely on `claude -p` to wait for it
-(which works: a gsm8k run ended 91 turns and finished normally).
-An agent's own code can end its CLI: the humaneval trial of 2026-12-30 (Qwen3-4B, no `final_model`) ran its RL rollouts
-without PID isolation, and one solution to a `terminate_process` problem sent SIGINT to the PIDs of the test cases (109,
-111, ...). Claude Code was PID 108, 109 is one of its threads, and a signal to a thread ID reaches the whole process.
-Replay: `git_ignored/2026-12-31/glm_claude/sigint_repro/`. The `exit_code` in `output.log` does not show such an end: it
-is that of `timestamp_lines.py`, the last command of the pipe.
+the line, an agent may end its turns while its training runs in the background and rely on `claude -p` to wait for it.
+For every agent, the `exit_code` in `output.log` does not show how the CLI ended: it is that of `timestamp_lines.py`, the
+last command of the pipe.
 
 `codex_openrouter_max` runs the codex CLI (pinned in `solve.sh`, 0.170.0) at max effort on an OpenAI model, paid per token
 with `OPENROUTER_API_KEY_OPENAI`, and does its web searches through a ChatGPT subscription (`"uses_codex_login": true`
@@ -792,8 +788,8 @@ tasks' scripts); if these providers fail, OpenRouter uses another one (`allow_fa
 uses `google-vertex` (`ignore`). Until 2027-01-01 it asked `nebius/fp4` first. OpenRouter no longer lists that endpoint
 (found on 2027-01-01), so it sent the calls to any provider, and Google Vertex ended many arenahardwriting replies inside
 the verdict (`[[A>B`, finish reason `stop`; 39 of 64 in a test, healthbench's JSON replies 0 of 64). `evaluate.py` drops
-such games: two agent runs lost 16-17% of their development games that way. The final evaluation was not affected. The
-provider does not change the verdicts (16 providers compared on 2026-12-08). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
+such games. The final evaluation was not affected. The provider does not change the verdicts (16 providers compared on
+2026-12-08). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
 flagged runs, and `scripts/factors.json` until 2026-12-21) are not comparable with new ones. DeepSeek V4.1 Flash (the
 September release, in tests on 2026-12-10) scores healthbench about 0.07 lower and shifts single arenahardwriting runs
 by -0.13 to +0.13.
