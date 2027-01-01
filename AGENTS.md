@@ -786,9 +786,14 @@ tasks). Each seed runs the max-tokens retry cascade:
   max-tokens setting. A later seed that fails at every stage is left out of the mean.
 
 arenahardwriting and healthbench are graded by an LLM through OpenRouter at reasoning effort medium. The agent's
-`evaluate.py` asks `openai/gpt-oss-120b`, first on `nebius/fp4`, the final evaluation
+`evaluate.py` asks `openai/gpt-oss-120b`, first on `amazon-bedrock`, then on `crusoe/bf16`, the final evaluation
 `deepseek/deepseek-v4.1-flash-1214`, first on `cohere/fp8` (`JUDGE_MODEL`, and `JUDGE_PROVIDER` or `JUDGE_REQUEST`, in the
-tasks' scripts); if that provider fails, OpenRouter uses another one (`allow_fallbacks`). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
+tasks' scripts); if these providers fail, OpenRouter uses another one (`allow_fallbacks`). The agents' `evaluate.py` never
+uses `google-vertex` (`ignore`). Until 2027-01-01 it asked `nebius/fp4` first. OpenRouter no longer lists that endpoint
+(found on 2027-01-01), so it sent the calls to any provider, and Google Vertex ended many arenahardwriting replies inside
+the verdict (`[[A>B`, finish reason `stop`; 39 of 64 in a test, healthbench's JSON replies 0 of 64). `evaluate.py` drops
+such games: two agent runs lost 16-17% of their development games that way. The final evaluation was not affected. The
+provider does not change the verdicts (16 providers compared on 2026-12-08). Until 2026-12-16 both asked `gpt-5-mini`: scores from before (also those in `scripts/baselines.json`, the fallback of
 flagged runs, and `scripts/factors.json` until 2026-12-21) are not comparable with new ones. DeepSeek V4.1 Flash (the
 September release, in tests on 2026-12-10) scores healthbench about 0.07 lower and shifts single arenahardwriting runs
 by -0.13 to +0.13.
@@ -800,7 +805,7 @@ the 4th such failure ends the evaluation with an error and without `metrics.json
 rerun it. Until 2026-12-15 such games were dropped and such criteria counted as not met, which changed the score without
 a trace (issue #101). The agents' files (`evaluate.py`, healthbench's `evaluation_code/grader.py`) still do that. Do not
 change them without asking: existing agent runs on these two benchmarks are reused and only rescored, so new runs should
-see the same evaluation (deliberate exceptions: the agents' grader model, and the think-tag markers below).
+see the same evaluation (deliberate exceptions: the agents' grader model and its providers, and the think-tag markers below).
 healthbench's strict grading is therefore in `final_eval_grading.py`, which the agents do not get.
 
 The final-eval scripts save the generated answers before grading them (`--answers-file`,

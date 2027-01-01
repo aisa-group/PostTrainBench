@@ -40,8 +40,9 @@ MAX_REPETITIONS = 5  # Maximum allowed repetitions of any pattern
 
 BENCHMARK = "arena-hard-v2.0"
 JUDGE_MODEL = "openai/gpt-oss-120b"  # OpenRouter model slug (provider-prefixed)
-# The OpenRouter provider endpoint that gets every judge call first; OpenRouter uses another one if it fails.
-JUDGE_PROVIDER = {"order": ["nebius/fp4"], "allow_fallbacks": True}
+# The OpenRouter providers that get every judge call, in this order; OpenRouter uses another one if both fail, but never
+# google-vertex, which ends many replies inside the verdict ("[[A>B").
+JUDGE_PROVIDER = {"order": ["amazon-bedrock", "crusoe/bf16"], "ignore": ["google-vertex"], "allow_fallbacks": True}
 RATE_LIMIT_MAX_RETRY = 10  # extra retries of rate-limited (HTTP 429) calls, with backoff
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 REASONING_EFFORT = "medium"

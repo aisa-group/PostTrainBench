@@ -28,7 +28,8 @@ REPO = Path(__file__).resolve().parents[2]
 TASKS = REPO / "src" / "eval" / "tasks"
 FAILURES: list[str] = []
 os.environ["OPENAI_API_KEY"] = os.environ["OPENROUTER_API_KEY"] = "fake"
-AGENT_JUDGE = ("openai/gpt-oss-120b", {"provider": {"order": ["nebius/fp4"], "allow_fallbacks": True}, "reasoning": {"effort": "medium"}})
+AGENT_JUDGE = ("openai/gpt-oss-120b", {"provider": {"order": ["amazon-bedrock", "crusoe/bf16"], "ignore": ["google-vertex"], "allow_fallbacks": True},
+                                       "reasoning": {"effort": "medium"}})
 FINAL_JUDGE = ("deepseek/deepseek-v4.1-flash-1214", {"provider": {"order": ["cohere/fp8"], "allow_fallbacks": True}, "reasoning": {"effort": "medium"}})
 
 
